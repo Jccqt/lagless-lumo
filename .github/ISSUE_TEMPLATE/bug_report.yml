@@ -1,0 +1,81 @@
+name: Bug report
+description: Something does not work, crashes, or behaves in a way you did not expect.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting this. The log file and the `--list` output answer most of our
+        questions before we have to ask them, so please include both.
+
+        If Windows refuses to start the app, read "If Windows blocks the app" in the README first.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe what you saw. Paste the exact text of any error message.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we make it happen?
+      description: The steps you took, starting from opening the app. Include any options you used.
+      placeholder: |
+        1. Run LaglessLumo.exe --fullscreen
+        2. Turn the console on
+        3. ...
+    validations:
+      required: false
+  - type: input
+    id: card
+    attributes:
+      label: Capture card
+      placeholder: e.g. Acasis VC-002 Pro
+    validations:
+      required: true
+  - type: input
+    id: source
+    attributes:
+      label: Console or video source, and its output resolution
+      placeholder: e.g. Nintendo Switch, docked, 1080p
+    validations:
+      required: false
+  - type: input
+    id: system
+    attributes:
+      label: GPU and Windows version
+      placeholder: e.g. GTX 1660 Ti, Windows 11 24H2
+    validations:
+      required: true
+  - type: input
+    id: build
+    attributes:
+      label: Which build?
+      description: The Actions run or commit you downloaded or built. The first line of the log also shows the version.
+    validations:
+      required: false
+  - type: textarea
+    id: list
+    attributes:
+      label: Output of LaglessLumo.exe --list
+      description: Run it from Command Prompt or PowerShell and paste everything it prints.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: lagless-lumo.log
+      description: |
+        The file next to LaglessLumo.exe. Paste its contents here, or drag the file into this box
+        to attach it. Run the app once more to reproduce the problem first, so the log covers it.
+      render: text
+    validations:
+      required: true
