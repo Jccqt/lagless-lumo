@@ -6,13 +6,13 @@ fast and simple are the easiest to accept.
 
 ## Getting set up
 
-1. Install [Visual Studio 2022](https://visualstudio.microsoft.com/) with the
+1. Install [Visual Studio](https://visualstudio.microsoft.com/) 2022 or newer with the
    **Desktop development with C++** workload (it includes CMake and the Windows SDK).
 2. Fork the repository and clone your fork.
 3. Build:
 
    ```
-   cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+   cmake -S . -B build -A x64
    cmake --build build --config Release
    ```
 
