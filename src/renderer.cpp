@@ -381,8 +381,16 @@ bool Renderer::UploadFrame(const CapturedFrame& frame) {
         } else {
             ok = false;
         }
-        // The UV plane follows the Y plane.
-        const BYTE* uv = data + static_cast<ptrdiff_t>(pitch) * f.height;
+        // The UV plane follows the Y plane. Some drivers pad the Y plane to a
+        // multiple of 16 rows (1080 -> 1088); the buffer's length shows that.
+        UINT yRows = f.height;
+        DWORD length = 0;
+        const UINT paddedRows = (f.height + 15) & ~15u;
+        if (pitch > 0 && paddedRows != f.height && SUCCEEDED(buffer->GetCurrentLength(&length)) &&
+            length >= static_cast<DWORD>(pitch) * paddedRows * 3 / 2) {
+            yRows = paddedRows;
+        }
+        const BYTE* uv = data + static_cast<ptrdiff_t>(pitch) * yRows;
         if (ok && SUCCEEDED(context_->Map(planeB_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
             CopyRows(static_cast<BYTE*>(mapped.pData), mapped.RowPitch, uv, pitch,
                      (f.width / 2) * 2, f.height / 2);

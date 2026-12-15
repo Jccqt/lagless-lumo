@@ -75,6 +75,8 @@ LaglessLumo.exe --list
 ```
 
 lists every capture device, all its formats, and the audio inputs, and marks the ones it would use.
+The same list is saved in `lagless-lumo.log`. The terminal may show its prompt before the list
+finishes printing; press Enter to get it back.
 
 | Option | Meaning |
 | --- | --- |
