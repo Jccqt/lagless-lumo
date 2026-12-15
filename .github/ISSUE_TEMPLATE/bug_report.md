@@ -1,27 +1,12 @@
 ---
 name: Bug report
-about: Something does not work or behaves unexpectedly
+about: Something doesn't work, or a capture card misbehaves
 labels: bug
 ---
 
-**What happened**
+**What happened, and what did you expect?**
 
-**What you expected**
+**Your setup** (capture card, console or source, GPU, Windows version):
 
-**Steps to reproduce**
-
-1.
-2.
-
-**Your setup**
-
-- Capture card:
-- Console or video source:
-- GPU:
-- Windows version:
-- Lagless Lumo version or build (from the Actions run or commit):
-
-**Log and device list**
-
-Please attach `lagless-lumo.log` (next to `LaglessLumo.exe`) and paste the output of
-`LaglessLumo.exe --list`.
+**Log and device list:** attach `lagless-lumo.log` (next to `LaglessLumo.exe`) and paste the output
+of `LaglessLumo.exe --list`.

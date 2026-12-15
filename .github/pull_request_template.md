@@ -1,17 +1,5 @@
-## What this changes
+**What changed and why:**
 
-<!-- What was it like before, and what is it like now? -->
+**How I tested it** (capture card, GPU, Windows version):
 
-## Why
-
-<!-- The problem this solves. Link an issue if there is one: "Fixes #123". -->
-
-## How I tested it
-
-- Capture card:
-- GPU and Windows version:
-- What I checked:
-
-## Effect on latency
-
-<!-- For changes to capture, rendering or audio: does this add or remove delay? How did you check? -->
+**Effect on delay** (only if you changed capture, rendering or audio):

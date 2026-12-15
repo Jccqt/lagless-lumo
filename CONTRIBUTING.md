@@ -1,109 +1,61 @@
 # Contributing to Lagless Lumo
 
-Thanks for wanting to help. Lagless Lumo has one goal: show a capture card's picture and sound with
-the lowest delay possible, in a small program that anyone can read and trust. Changes that keep it
-fast and simple are the easiest to accept.
+Thanks for helping. This page is short on purpose: read it once and you are ready.
 
-## Getting set up
+## The one rule: keep it simple and fast
 
-1. Install [Visual Studio](https://visualstudio.microsoft.com/) 2022 or newer with the
-   **Desktop development with C++** workload (it includes CMake and the Windows SDK).
-2. Fork the repository and clone your fork.
-3. Build:
+Lagless Lumo shows a capture card's picture and sound with the least delay possible, and nothing
+else. Before you start, check that your idea fits [what Lagless Lumo is and isn't](README.md#what-lagless-lumo-is-and-isnt).
 
-   ```
-   cmake -S . -B build -A x64
-   cmake --build build --config Release
-   ```
+- **Welcome:** bug fixes, lower delay, support for more capture cards, clearer messages and docs.
+- **Not a fit:** recording, streaming, overlays, filters, accounts, network features, or new
+  libraries. Those make the app bigger and slower, so they belong in a different app.
 
-4. Run `build\Release\LaglessLumo.exe --list` from a terminal to check that your capture card is found.
+Not sure? Open an issue and ask before you write the code.
 
-Debug builds work the same way with `--config Debug`. Define `LUMO_D3D_DEBUG` to turn on the Direct3D
-debug layer (it needs the Graphics Tools optional feature in Windows).
+## Build it
 
-No capture card? Most webcams work for testing everything except real capture-card formats:
-`LaglessLumo.exe --device <webcam number> --resolution 1280x720 --fps 30`.
-
-## How it works
+You need Windows 10 or 11 and [Visual Studio](https://visualstudio.microsoft.com/) 2022 or newer
+with **Desktop development with C++** (it includes CMake). Then, in the project folder:
 
 ```
-capture card --USB--> Media Foundation source reader  (video_capture.cpp, capture thread)
-                         | newest frame only
-                         v
-                     main loop: wait for swap chain, then for a new frame   (app.cpp)
-                         |
-                         v
-                     Direct3D 11: upload, YUV -> RGB, scale, present        (renderer.cpp)
-
-card audio input --WASAPI--> default speakers                               (audio_passthrough.cpp)
+cmake -S . -B build -A x64
+cmake --build build --config Release
+build\Release\LaglessLumo.exe --list
 ```
 
-- The capture thread calls `ReadSample` in a loop and keeps only the newest sample.
-- The main loop waits on the swap chain's frame-latency object (maximum latency 1), then on the
-  new-frame event, so a frame is drawn the moment it arrives and never waits behind another.
-- The renderer copies the frame into dynamic textures, converts it with a pixel shader (BT.709), then
-  draws it letterboxed into a flip-model swap chain.
-- Audio is read from the card's WASAPI input and written to the default output. If more than about
-  40 ms is queued, a packet is dropped so the delay cannot grow.
+`--list` shows whether your capture card is found. No card? A webcam works for testing:
+`build\Release\LaglessLumo.exe --device <number from --list> --resolution 1280x720 --fps 30`.
 
-## Code style
+If Windows will not run the exe you built, see
+[If Windows blocks the app](README.md#if-windows-blocks-the-app).
 
-- C++17, Windows APIs only (Media Foundation, WASAPI, Direct3D 11). Please don't add libraries
-  without talking about it in an issue first. Fewer dependencies keep the app easy to build and trust.
-- Formatting follows `.clang-format` (4 spaces, 100 columns). Run `clang-format -i` on the files
-  you changed.
-- Names: `PascalCase` for types and functions, `camelCase` for variables, `trailingUnderscore_` for
-  class members, `kPascalCase` for constants. Everything lives in the `lumo` namespace.
-- Use `Microsoft::WRL::ComPtr` for COM objects, and check every `HRESULT` that can fail.
-- Log failures with `Log(...)` and `HrToString(hr)` so users can send us useful log files.
-- Comments explain *why*, especially for anything that affects delay.
-- Keep messages to users in plain words.
+The code is in `src/`, one file per job (capture, rendering, audio, devices, options). The table in
+the README's [Building from source](README.md#building-from-source) section says which is which.
 
-## Latency comes first
+## Send a pull request
 
-If your change touches the capture, render or audio path, please say in the pull request how it
-affects delay. The title bar's in-app delay and frame counts are a good first check. For the whole
-chain, film a TV (connected directly) and the PC screen together with a phone's slow-motion camera
-and compare. Changes that add buffering, extra copies or extra threads in the frame path need a good
-reason.
+1. Fork the repository and create a branch. Nothing is committed straight to `main`, not even by the
+   maintainer.
+2. Make one change per pull request. Small is faster to review.
+3. Match the code around you. `.clang-format` handles the formatting.
+4. Make sure it builds with no new warnings. GitHub builds every pull request on Windows and attaches
+   the exe so others can try it.
+5. In the pull request, say what changed, how you tested it (card, GPU, Windows version), and, if you
+   touched capture, rendering or audio, whether the delay in the title bar went up or down.
 
-## Sending a pull request
+## Found a bug?
 
-1. Create a branch for your change. Nothing is committed straight to `main`, not even by
-   maintainers: every change goes through a pull request.
-2. Keep each pull request about one thing. Small, focused commits with clear messages help review.
-3. Make sure it builds without new warnings. GitHub Actions builds every pull request on Windows and
-   uploads the `.exe`, so reviewers can try it.
-4. Fill in the pull request template: what changed, why, and how you tested it (card, Windows
-   version, GPU).
-5. Be ready for questions. Review is about the code, never about you.
-
-## Reporting bugs
-
-Open an issue with the bug report template and include:
-
-- `lagless-lumo.log` (next to the `.exe`)
-- the output of `LaglessLumo.exe --list`
-- your capture card, GPU, and Windows version
-- what you expected and what happened
-
-## Ideas for a first contribution
-
-- Remember the last device and settings between runs.
-- Pick the audio output device, not only the default one.
-- A small on-screen stats overlay as an option instead of the title bar.
-- Hardware MJPEG decoding through a Media Foundation D3D11 device manager.
-- Support for HDR (P010) capture formats.
-- Testing on other capture cards and adding what you learn to the README.
-
-If you want to work on something bigger, open an issue first so we can agree on the approach.
+Open an issue with the bug report template. Attach `lagless-lumo.log` (it sits next to the exe) and
+paste the output of `LaglessLumo.exe --list`. If the bug is a security problem, open an issue asking
+for a private contact instead, without the details.
 
 ## How the project started
 
-The early version of Lagless Lumo was built with Claude Duet, Anthropic's assistant app. From here on
-it is a normal open-source project: contributions are welcome whether or not you use AI tools, as
-long as you understand, test and can explain what you submit.
+Lagless Lumo was started by [Jccqt](https://github.com/Jccqt), and its early version was built with
+Claude Duet, Anthropic's assistant app. Contributions are welcome whether or not you use AI tools,
+as long as you understand, have tested, and can explain what you submit.
 
 ## License
 
-By contributing, you agree that your contributions are licensed under the [MIT License](LICENSE).
+By contributing, you agree that your work is released under the [MIT License](LICENSE).
