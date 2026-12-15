@@ -73,6 +73,8 @@ public:
     bool TakeLatest(CapturedFrame& frame);
 
     const VideoFormat& NativeFormat() const { return native_; }
+    // Every format the open device offers.
+    std::vector<VideoFormat> Formats() const;
     bool Connected() const { return connected_.load(); }
 
     uint64_t FramesCaptured() const { return framesCaptured_.load(); }
@@ -89,6 +91,8 @@ private:
     VideoDevice device_;
     Options options_;
     VideoFormat native_;
+    mutable std::mutex formatsMutex_;
+    std::vector<VideoFormat> formats_;
 
     std::mutex readerMutex_;  // guards source_ and reader_
     Microsoft::WRL::ComPtr<IMFMediaSource> source_;

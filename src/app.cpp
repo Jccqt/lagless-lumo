@@ -2,17 +2,64 @@
 
 #include <avrt.h>
 #include <mfapi.h>
+#include <windowsx.h>
 
 #include <algorithm>
 #include <cstdio>
 
 #include "log.h"
+#include "settings.h"
 
 namespace lumo {
 namespace {
 
 constexpr wchar_t kWindowClass[] = L"LaglessLumoWindow";
 constexpr wchar_t kAppName[] = L"Lagless Lumo";
+
+// Settings menu commands. Lists use a base number plus their position.
+enum : UINT {
+    kCmdDevice = 1000,      // + device position (up to 999)
+    kCmdFormatAuto = 2000,
+    kCmdFormat = 2001,      // + format position (up to 998)
+    kCmdSound = 3000,
+    kCmdMute = 3001,
+    kCmdSoundAuto = 3002,
+    kCmdSoundInput = 3100,  // + input position (up to 899)
+    kCmdVsync = 4000,
+    kCmdFullRange,
+    kCmdShowStats,
+    kCmdFullscreen,
+    kCmdStartFullscreen,
+    kCmdReset,
+};
+
+constexpr int kDefaultWidth = 1920;
+constexpr int kDefaultHeight = 1080;
+constexpr int kDefaultFps = 60;
+
+bool ToPixelFormat(const GUID& subtype, PixelFormat& format) {
+    if (subtype == MFVideoFormat_NV12) format = PixelFormat::NV12;
+    else if (subtype == MFVideoFormat_YUY2) format = PixelFormat::YUY2;
+    else if (subtype == MFVideoFormat_MJPG) format = PixelFormat::MJPG;
+    else if (subtype == MFVideoFormat_RGB24) format = PixelFormat::RGB24;
+    else return false;
+    return true;
+}
+
+bool SameFormat(const VideoFormat& a, const VideoFormat& b) {
+    return a.subtype == b.subtype && a.width == b.width && a.height == b.height &&
+           a.fpsNum * static_cast<uint64_t>(b.fpsDen) == b.fpsNum * static_cast<uint64_t>(a.fpsDen);
+}
+
+std::wstring FormatLabel(const VideoFormat& f) {
+    wchar_t text[128];
+    _snwprintf_s(text, _countof(text), _TRUNCATE, L"%ux%u  %.0f fps  %s%s", f.width, f.height,
+                 f.Fps(), SubtypeName(f.subtype).c_str(),
+                 f.subtype == MFVideoFormat_MJPG    ? L"  (compressed, adds delay)"
+                 : f.subtype == MFVideoFormat_RGB24 ? L"  (converted, adds delay)"
+                                                    : L"");
+    return text;
+}
 
 }  // namespace
 
@@ -31,9 +78,8 @@ void DelayStats::Add(const double stages[kStageCount]) {
     frames++;
 }
 
-App::App(const Options& options) : options_(options) {
+App::App(const Options& options, const Options& saved) : options_(options), saved_(saved) {
     QueryPerformanceFrequency(&qpcFrequency_);
-    showStats_ = true;
 }
 
 App::~App() {
@@ -65,7 +111,9 @@ int App::Run() {
     renderer_.SetVsync(options_.vsync);
     renderer_.SetFullRange(options_.fullRange);
 
-    if (!StartDevices()) return 1;
+    // If the card cannot be opened, the error is shown and the window stays
+    // open, so another device or format can be picked in the settings menu.
+    StartDevices();
 
     ShowWindow(hwnd_, SW_SHOW);
     if (options_.fullscreen) ToggleFullscreen();
@@ -130,19 +178,24 @@ bool App::StartDevices() {
         Log(L"Video device %d: %s", d.index, d.name.c_str());
     }
 
-    const int videoIndex =
-        ChooseVideoDevice(videoDevices, options_.deviceIndex, options_.deviceName);
+    int videoIndex = ChooseVideoDevice(videoDevices, options_.deviceIndex, options_.deviceName);
+    if (videoIndex < 0 && options_.deviceFromSettings) {
+        // The saved device is not plugged in: use the best one there is.
+        Log(L"The saved video device \"%s\" was not found; choosing one automatically.",
+            options_.deviceName.c_str());
+        videoIndex = ChooseVideoDevice(videoDevices, -1, L"");
+    }
     if (videoIndex < 0) {
         ShowError(L"The video device you asked for was not found. Run LaglessLumo.exe --list "
                   L"to see the devices.");
         return false;
     }
-    const VideoDevice& video = videoDevices[static_cast<size_t>(videoIndex)];
-    videoName_ = video.name;
-    Log(L"Using video device %d: %s", video.index, video.name.c_str());
+    video_ = videoDevices[static_cast<size_t>(videoIndex)];
+    videoName_ = video_.name;
+    Log(L"Using video device %d: %s", video_.index, video_.name.c_str());
 
-    if (!capture_.Open(video, options_)) {
-        ShowError(L"Could not open \"" + video.name +
+    if (!capture_.Open(video_, options_)) {
+        ShowError(L"Could not open \"" + video_.name +
                   L"\".\n\nAnother app (OBS, Discord, the Camera app, a browser) may be using it. "
                   L"Close it and try again.");
         return false;
@@ -152,28 +205,42 @@ bool App::StartDevices() {
         return false;
     }
     captureRunning_ = true;
-
-    if (options_.audio) {
-        const auto audioDevices = EnumerateAudioCaptureDevices();
-        for (const auto& a : audioDevices) Log(L"Audio input: %s", a.name.c_str());
-        const int audioIndex = ChooseAudioDevice(audioDevices, &video, options_.audioDeviceName);
-        if (audioIndex >= 0) {
-            audio_.Start(audioDevices[static_cast<size_t>(audioIndex)]);
-        } else if (!options_.audioDeviceName.empty()) {
-            Log(L"Audio: no input matches \"%s\". Run with --list to see inputs.",
-                options_.audioDeviceName.c_str());
-        } else {
-            Log(L"Audio: could not find the capture card's audio input. Use --audio \"name\" "
-                L"to pick one from --list.");
-        }
-    }
+    StartAudio();
     return true;
+}
+
+void App::StartAudio() {
+    if (!options_.audio || !captureRunning_) return;
+    const auto audioDevices = EnumerateAudioCaptureDevices();
+    for (const auto& a : audioDevices) Log(L"Audio input: %s", a.name.c_str());
+    const int audioIndex = ChooseAudioDevice(audioDevices, &video_, options_.audioDeviceName);
+    if (audioIndex >= 0) {
+        audio_.Start(audioDevices[static_cast<size_t>(audioIndex)]);
+    } else if (!options_.audioDeviceName.empty()) {
+        Log(L"Audio: no input matches \"%s\". Run with --list to see inputs.",
+            options_.audioDeviceName.c_str());
+    } else {
+        Log(L"Audio: could not find the capture card's audio input. Use --audio \"name\" "
+            L"to pick one from --list.");
+    }
 }
 
 void App::StopDevices() {
     audio_.Stop();
     capture_.Stop();
     captureRunning_ = false;
+}
+
+// Reopens the capture card with the current options, for example after a
+// different device or format was picked in the settings menu.
+void App::RestartDevices() {
+    StopRenderThread();
+    const bool muted = audio_.Muted();
+    StopDevices();
+    StartDevices();  // shows its own error; the window stays open either way
+    audio_.SetMuted(muted);
+    StartRenderThread();
+    UpdateTitle();
 }
 
 bool App::StartRenderThread() {
@@ -313,6 +380,188 @@ void App::RenderLoop() {
     }
 }
 
+void App::ShowSettingsMenu(POINT pt) {
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    auto check = [](bool on) -> UINT { return on ? MF_CHECKED : MF_UNCHECKED; };
+
+    // Video device
+    menuVideoDevices_ = EnumerateVideoDevices();
+    HMENU devices = CreatePopupMenu();
+    for (size_t i = 0; i < menuVideoDevices_.size() && i < 999; ++i) {
+        const VideoDevice& d = menuVideoDevices_[i];
+        AppendMenuW(devices, MF_STRING | check(captureRunning_ && d.index == video_.index),
+                    kCmdDevice + i, d.name.c_str());
+    }
+    if (menuVideoDevices_.empty()) AppendMenuW(devices, MF_STRING | MF_GRAYED, 0, L"(none found)");
+    AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(devices), L"Video device");
+
+    // Capture format: every format the card offers, in its own order.
+    menuFormats_.clear();
+    HMENU formats = CreatePopupMenu();
+    const bool automatic = options_.format == PixelFormat::Auto &&
+                           options_.width == kDefaultWidth && options_.height == kDefaultHeight &&
+                           options_.fps == kDefaultFps;
+    std::wstring autoLabel = L"Automatic (1080p60, uncompressed)";
+    if (captureRunning_) autoLabel += L"  -  now " + FormatLabel(capture_.NativeFormat());
+    AppendMenuW(formats, MF_STRING | check(automatic), kCmdFormatAuto, autoLabel.c_str());
+    AppendMenuW(formats, MF_SEPARATOR, 0, nullptr);
+    if (captureRunning_) {
+        for (const VideoFormat& f : capture_.Formats()) {
+            PixelFormat pf;
+            if (!ToPixelFormat(f.subtype, pf) || menuFormats_.size() >= 998) continue;
+            bool duplicate = false;
+            for (const auto& seen : menuFormats_) duplicate = duplicate || SameFormat(seen, f);
+            if (duplicate) continue;
+            AppendMenuW(formats,
+                        MF_STRING | check(!automatic && SameFormat(f, capture_.NativeFormat())),
+                        kCmdFormat + menuFormats_.size(), FormatLabel(f).c_str());
+            menuFormats_.push_back(f);
+        }
+    }
+    AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(formats), L"Capture format");
+
+    // Sound
+    menuAudioDevices_ = EnumerateAudioCaptureDevices();
+    HMENU sound = CreatePopupMenu();
+    AppendMenuW(sound, MF_STRING | check(options_.audio), kCmdSound, L"Play sound");
+    AppendMenuW(sound, MF_STRING | check(audio_.Muted()) | (audio_.Running() ? 0 : MF_GRAYED),
+                kCmdMute, L"Mute\tM");
+    AppendMenuW(sound, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(sound, MF_STRING | check(options_.audioDeviceName.empty()), kCmdSoundAuto,
+                L"Automatic (the card's own input)");
+    for (size_t i = 0; i < menuAudioDevices_.size() && i < 899; ++i) {
+        const AudioDevice& a = menuAudioDevices_[i];
+        AppendMenuW(sound, MF_STRING | check(a.name == options_.audioDeviceName),
+                    kCmdSoundInput + i, a.name.c_str());
+    }
+    AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(sound), L"Sound");
+
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING | check(renderer_.Vsync()), kCmdVsync,
+                L"Vsync (smoother, about one frame more delay)\tV");
+    AppendMenuW(menu, MF_STRING | check(renderer_.FullRange()), kCmdFullRange,
+                L"Full color range (PC levels)\tR");
+    AppendMenuW(menu, MF_STRING | check(options_.showStats), kCmdShowStats,
+                L"Show stats in the title bar\tI");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING | check(fullscreen_), kCmdFullscreen, L"Fullscreen\tF11");
+    AppendMenuW(menu, MF_STRING | check(options_.fullscreen), kCmdStartFullscreen,
+                L"Start in fullscreen");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kCmdReset, L"Reset all settings");
+
+    // The menu runs on this thread; the picture keeps playing on the render thread.
+    const UINT command = static_cast<UINT>(TrackPopupMenuEx(
+        menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, pt.x, pt.y, hwnd_, nullptr));
+    DestroyMenu(menu);  // also destroys the submenus
+    if (command) HandleMenuCommand(command);
+}
+
+void App::HandleMenuCommand(UINT command) {
+    if (command >= kCmdDevice && command < kCmdDevice + menuVideoDevices_.size()) {
+        const VideoDevice& d = menuVideoDevices_[command - kCmdDevice];
+        if (captureRunning_ && d.index == video_.index) return;
+        options_.deviceIndex = d.index;  // exact device for this run
+        options_.deviceName = d.name;
+        options_.deviceFromSettings = false;
+        saved_.deviceName = d.name;  // found again by name next time
+        saved_.deviceFromSettings = true;
+        SaveSettings(saved_);
+        Log(L"Settings: video device \"%s\".", d.name.c_str());
+        RestartDevices();
+    } else if (command == kCmdFormatAuto) {
+        for (Options* o : {&options_, &saved_}) {
+            o->format = PixelFormat::Auto;
+            o->width = kDefaultWidth;
+            o->height = kDefaultHeight;
+            o->fps = kDefaultFps;
+        }
+        SaveSettings(saved_);
+        Log(L"Settings: automatic capture format.");
+        RestartDevices();
+    } else if (command >= kCmdFormat && command < kCmdFormat + menuFormats_.size()) {
+        const VideoFormat& f = menuFormats_[command - kCmdFormat];
+        for (Options* o : {&options_, &saved_}) {
+            ToPixelFormat(f.subtype, o->format);
+            o->width = static_cast<int>(f.width);
+            o->height = static_cast<int>(f.height);
+            o->fps = static_cast<int>(f.Fps() + 0.5);
+        }
+        SaveSettings(saved_);
+        Log(L"Settings: capture format %s.", f.Describe().c_str());
+        RestartDevices();
+    } else if (command == kCmdSound) {
+        options_.audio = saved_.audio = !options_.audio;
+        SaveSettings(saved_);
+        Log(L"Settings: sound %s.", options_.audio ? L"on" : L"off");
+        audio_.Stop();
+        StartAudio();
+        UpdateTitle();
+    } else if (command == kCmdMute) {
+        audio_.SetMuted(!audio_.Muted());
+        UpdateTitle();
+    } else if (command == kCmdSoundAuto ||
+               (command >= kCmdSoundInput && command < kCmdSoundInput + menuAudioDevices_.size())) {
+        const std::wstring name =
+            command == kCmdSoundAuto ? L"" : menuAudioDevices_[command - kCmdSoundInput].name;
+        options_.audioDeviceName = saved_.audioDeviceName = name;
+        options_.audio = saved_.audio = true;
+        SaveSettings(saved_);
+        Log(L"Settings: sound input %s.", name.empty() ? L"automatic" : name.c_str());
+        audio_.Stop();
+        StartAudio();
+        UpdateTitle();
+    } else if (command == kCmdVsync) {
+        SetVsync(!renderer_.Vsync());
+    } else if (command == kCmdFullRange) {
+        SetFullRange(!renderer_.FullRange());
+    } else if (command == kCmdShowStats) {
+        SetShowStats(!options_.showStats);
+    } else if (command == kCmdFullscreen) {
+        ToggleFullscreen();
+    } else if (command == kCmdStartFullscreen) {
+        options_.fullscreen = saved_.fullscreen = !options_.fullscreen;
+        SaveSettings(saved_);
+    } else if (command == kCmdReset) {
+        if (MessageBoxW(hwnd_, L"Reset all settings to their defaults?", kAppName,
+                        MB_YESNO | MB_ICONQUESTION) != IDYES) {
+            return;
+        }
+        ResetSettings();
+        saved_ = Options{};
+        options_ = Options{};
+        renderer_.SetVsync(options_.vsync);
+        renderer_.SetFullRange(options_.fullRange);
+        Log(L"Settings reset to defaults.");
+        RestartDevices();
+    }
+}
+
+// The keys and the menu share these, so both save the choice.
+void App::SetVsync(bool on) {
+    renderer_.SetVsync(on);
+    options_.vsync = saved_.vsync = on;
+    SaveSettings(saved_);
+    Log(L"Vsync %s.", on ? L"on" : L"off");
+    UpdateTitle();
+}
+
+void App::SetFullRange(bool on) {
+    renderer_.SetFullRange(on);
+    WakeRenderThread();  // redraw with the new colors
+    options_.fullRange = saved_.fullRange = on;
+    SaveSettings(saved_);
+    Log(L"Color range: %s.", on ? L"full" : L"limited");
+    UpdateTitle();
+}
+
+void App::SetShowStats(bool on) {
+    options_.showStats = saved_.showStats = on;
+    SaveSettings(saved_);
+    UpdateTitle();
+}
+
 void App::UpdateTitle() {
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
@@ -332,10 +581,10 @@ void App::UpdateTitle() {
     const double avgMs = stats.frames ? stats.totalSum / stats.frames : 0.0;
 
     wchar_t title[512];
-    if (!showStats_) {
+    if (!options_.showStats) {
         _snwprintf_s(title, _countof(title), _TRUNCATE, L"%s", kAppName);
     } else if (!captureRunning_) {
-        _snwprintf_s(title, _countof(title), _TRUNCATE, L"%s  |  no video device", kAppName);
+        _snwprintf_s(title, _countof(title), _TRUNCATE, L"%s  |  no video  |  right-click for settings", kAppName);
     } else if (!capture_.Connected()) {
         _snwprintf_s(title, _countof(title), _TRUNCATE,
                      L"%s  |  %s disconnected, reconnecting...", kAppName, videoName_.c_str());
@@ -441,6 +690,25 @@ LRESULT App::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             break;
 
+        case WM_CONTEXTMENU: {  // right-click, or the keyboard's menu key
+            POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            if (pt.x != -1 || pt.y != -1) {
+                // Right-clicks on the title bar keep the usual window menu.
+                POINT client = pt;
+                RECT rc = {};
+                ScreenToClient(hwnd, &client);
+                GetClientRect(hwnd, &rc);
+                if (!PtInRect(&rc, client)) break;
+            } else {
+                RECT rc = {};
+                GetClientRect(hwnd, &rc);
+                pt = {rc.right / 2, rc.bottom / 2};
+                ClientToScreen(hwnd, &pt);
+            }
+            ShowSettingsMenu(pt);
+            return 0;
+        }
+
         case WM_LBUTTONDBLCLK:
             ToggleFullscreen();
             return 0;
@@ -469,20 +737,22 @@ LRESULT App::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     UpdateTitle();
                     return 0;
                 case 'V':
-                    renderer_.SetVsync(!renderer_.Vsync());
-                    Log(L"Vsync %s.", renderer_.Vsync() ? L"on" : L"off");
-                    UpdateTitle();
+                    SetVsync(!renderer_.Vsync());
                     return 0;
                 case 'R':
-                    renderer_.SetFullRange(!renderer_.FullRange());
-                    WakeRenderThread();  // redraw with the new colors
-                    Log(L"Color range: %s.", renderer_.FullRange() ? L"full" : L"limited");
-                    UpdateTitle();
+                    SetFullRange(!renderer_.FullRange());
                     return 0;
                 case 'I':
-                    showStats_ = !showStats_;
-                    UpdateTitle();
+                    SetShowStats(!options_.showStats);
                     return 0;
+                case VK_TAB: {
+                    RECT rc = {};
+                    GetClientRect(hwnd, &rc);
+                    POINT pt = {rc.right / 2, rc.bottom / 2};
+                    ClientToScreen(hwnd, &pt);
+                    ShowSettingsMenu(pt);
+                    return 0;
+                }
                 default:
                     break;
             }

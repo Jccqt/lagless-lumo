@@ -9,6 +9,7 @@
 #include "device_info.h"
 #include "log.h"
 #include "options.h"
+#include "settings.h"
 #include "video_capture.h"
 
 namespace {
@@ -87,7 +88,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     lumo::LogInit();
     lumo::Log(L"Lagless Lumo %S", LUMO_VERSION);
 
-    lumo::Options options;
+    // Saved settings first, then the command line on top, for this run only.
+    lumo::Options saved;
+    lumo::LoadSettings(saved);
+    lumo::Options options = saved;
     std::wstring error;
     if (!lumo::ParseOptions(options, error)) {
         lumo::ConsolePrint(error + L"\n\n" + lumo::HelpText());
@@ -127,7 +131,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         // are read) under the Windows multimedia scheduler too.
         DWORD mfTask = 0;
         const bool mfMmcss = SUCCEEDED(MFRegisterPlatformWithMMCSS(L"Capture", &mfTask, 0));
-        lumo::App app(options);
+        lumo::App app(options, saved);
         exitCode = app.Run();
         if (mfMmcss) MFUnregisterPlatformFromMMCSS();
         timeEndPeriod(1);

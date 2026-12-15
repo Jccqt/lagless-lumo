@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "audio_passthrough.h"
 #include "options.h"
@@ -31,7 +32,9 @@ struct DelayStats {
 
 class App {
 public:
-    explicit App(const Options& options);
+    // options: what this run uses. saved: what the settings file holds,
+    // which the settings menu changes and writes back.
+    App(const Options& options, const Options& saved);
     ~App();
 
     // Returns the process exit code.
@@ -40,13 +43,20 @@ public:
 private:
     bool CreateMainWindow();
     bool StartDevices();
+    void StartAudio();
     void StopDevices();
+    void RestartDevices();
     bool StartRenderThread();
     void StopRenderThread();
     void WakeRenderThread();
     static DWORD WINAPI RenderThreadProc(void* param);
     void RenderLoop();
 
+    void ShowSettingsMenu(POINT screenPoint);
+    void HandleMenuCommand(UINT command);
+    void SetVsync(bool on);
+    void SetFullRange(bool on);
+    void SetShowStats(bool on);
     void UpdateTitle();
     void LogDelay();
     void ToggleFullscreen();
@@ -56,6 +66,7 @@ private:
     LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 
     Options options_;
+    Options saved_;
     HWND hwnd_ = nullptr;
     bool quitPosted_ = false;
 
@@ -63,11 +74,16 @@ private:
     VideoCapture capture_;
     AudioPassthrough audio_;
     std::wstring videoName_;
+    VideoDevice video_;
     bool captureRunning_ = false;
+
+    // What the settings menu listed when it was last opened.
+    std::vector<VideoDevice> menuVideoDevices_;
+    std::vector<VideoFormat> menuFormats_;
+    std::vector<AudioDevice> menuAudioDevices_;
 
     bool fullscreen_ = false;
     WINDOWPLACEMENT windowedPlacement_ = {sizeof(WINDOWPLACEMENT)};
-    bool showStats_ = true;
 
     // The render thread draws every frame, so window messages (mouse moves,
     // title updates, dragging the window, menus) never delay one.

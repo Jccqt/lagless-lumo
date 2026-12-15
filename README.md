@@ -55,6 +55,7 @@ GitHub, so you can check exactly what you run.
 
 | Key | What it does |
 | --- | --- |
+| Right-click or Tab | Settings menu |
 | F11, Alt+Enter, or double-click | Fullscreen on or off |
 | Esc | Leave fullscreen |
 | M | Mute or unmute |
@@ -62,9 +63,13 @@ GitHub, so you can check exactly what you run.
 | R | Switch between limited (TV) and full (PC) color range |
 | I | Show or hide the stats in the title bar |
 
+**Settings.** The settings menu picks the video device, capture format, sound input, vsync, color
+range, stats and start in fullscreen. Your choices (and the V, R and I keys) are saved in
+`lagless-lumo.ini` next to the exe. Command-line options override them for one run.
+
 The title bar shows the capture format, frame rates, skipped frames and the **in-app delay** (from a
 frame arriving to it being handed to Windows). The card, USB and your monitor add their own delay on
-top.
+top. Every 10 seconds the log file also notes which step the delay went to.
 
 **Options.** Run `LaglessLumo.exe --list` from Command Prompt or PowerShell to see every capture
 device, its formats and the audio inputs. If the terminal prompt comes back before the list ends,
@@ -75,7 +80,7 @@ press Enter.
 | `--device <n or name>` | Video device, by number from `--list` or part of its name |
 | `--resolution <WxH>` | `1920x1080` (default), `1080p`, `720p`, `4k`, ... |
 | `--fps <n>` | Frame rate, default `60` |
-| `--format <f>` | `auto` (default), `nv12`, `yuy2` or `mjpg` |
+| `--format <f>` | `auto` (default), `nv12`, `yuy2`, `mjpg` or `rgb24` |
 | `--audio <name>` | Audio input to play, by part of its name |
 | `--no-audio` | No sound |
 | `--fullscreen` | Start fullscreen |
@@ -115,12 +120,12 @@ The app is at `build\Release\LaglessLumo.exe`.
 | File in `src/` | Job |
 | --- | --- |
 | `main.cpp` | Starts up, reads options, prints `--list` |
-| `app.cpp` | Window, main loop, keys, title-bar stats |
+| `app.cpp` | Window, render thread, keys, settings menu, title-bar stats |
 | `video_capture.cpp` | Opens the card, picks the format, keeps only the newest frame |
 | `renderer.cpp` | Direct3D 11: uploads the frame, converts it to RGB, shows it |
 | `audio_passthrough.cpp` | Plays the card's sound on your speakers |
 | `device_info.cpp` | Finds the card and its matching audio input |
-| `options.cpp`, `log.cpp` | Command-line options and the log file |
+| `options.cpp`, `settings.cpp`, `log.cpp` | Command-line options, the settings file and the log file |
 
 ## Contributing
 
