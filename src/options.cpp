@@ -1,0 +1,153 @@
+#include "options.h"
+
+#include <windows.h>
+#include <shellapi.h>
+
+#include <cwchar>
+#include <cwctype>
+
+namespace lumo {
+namespace {
+
+bool ParseInt(const wchar_t* text, int& value) {
+    wchar_t* end = nullptr;
+    long v = std::wcstol(text, &end, 10);
+    if (end == text || *end != L'\0' || v < 0 || v > 100000) return false;
+    value = static_cast<int>(v);
+    return true;
+}
+
+std::wstring Lower(std::wstring s) {
+    for (auto& c : s) c = static_cast<wchar_t>(std::towlower(c));
+    return s;
+}
+
+// Accepts "1920x1080", "1080p", "720p", "4k".
+bool ParseResolution(const std::wstring& text, int& w, int& h) {
+    std::wstring t = Lower(text);
+    if (t == L"4k" || t == L"2160p") { w = 3840; h = 2160; return true; }
+    if (t == L"1440p") { w = 2560; h = 1440; return true; }
+    if (t == L"1080p") { w = 1920; h = 1080; return true; }
+    if (t == L"720p") { w = 1280; h = 720; return true; }
+    size_t x = t.find(L'x');
+    if (x == std::wstring::npos) return false;
+    return ParseInt(t.substr(0, x).c_str(), w) && ParseInt(t.substr(x + 1).c_str(), h) && w > 0 &&
+           h > 0;
+}
+
+}  // namespace
+
+const wchar_t* PixelFormatName(PixelFormat format) {
+    switch (format) {
+        case PixelFormat::NV12: return L"NV12";
+        case PixelFormat::YUY2: return L"YUY2";
+        case PixelFormat::MJPG: return L"MJPG";
+        default: return L"auto";
+    }
+}
+
+std::wstring HelpText() {
+    return LR"(Lagless Lumo - a simple, low-latency viewer for HDMI capture cards.
+
+Usage: LaglessLumo.exe [options]
+
+  --list                  List video and audio capture devices and their formats, then exit.
+  --device <n|name>       Video device to use, by number from --list or part of its name.
+                          Default: the first device that looks like a capture card.
+  --resolution <WxH>      Capture resolution, e.g. 1920x1080, 1080p, 720p, 4k. Default 1920x1080.
+  --fps <n>               Capture frame rate. Default 60.
+  --format <f>            auto, nv12, yuy2 or mjpg. Default auto (prefers uncompressed NV12/YUY2).
+  --audio <name>          Audio input to play, by part of its name. Default: the card's own audio.
+  --no-audio              Do not play audio.
+  --fullscreen            Start in fullscreen.
+  --vsync                 Start with vsync on (smoother, about one frame more latency).
+  --full-range            Treat the video as full-range (PC levels) instead of limited (TV levels).
+  --help                  Show this help.
+
+Keys:
+  F11, Alt+Enter, double-click   Toggle fullscreen
+  Esc                            Leave fullscreen
+  M                              Mute or unmute audio
+  V                              Toggle vsync
+  R                              Toggle full/limited color range
+  I                              Show or hide stats in the window title
+)";
+}
+
+bool ParseOptions(Options& o, std::wstring& error) {
+    int argc = 0;
+    wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!argv) return true;
+
+    bool ok = true;
+    auto needValue = [&](int& i) -> const wchar_t* {
+        if (i + 1 >= argc) {
+            error = std::wstring(L"Missing value after ") + argv[i];
+            ok = false;
+            return nullptr;
+        }
+        return argv[++i];
+    };
+
+    for (int i = 1; i < argc && ok; ++i) {
+        std::wstring arg = Lower(argv[i]);
+        if (arg.rfind(L"/", 0) == 0) arg = L"--" + arg.substr(1);
+        if (arg.rfind(L"-", 0) == 0 && arg.rfind(L"--", 0) != 0) arg = L"-" + arg;
+
+        if (arg == L"--help" || arg == L"--?" || arg == L"--h") {
+            o.help = true;
+        } else if (arg == L"--list") {
+            o.list = true;
+        } else if (arg == L"--device") {
+            if (const wchar_t* v = needValue(i)) {
+                int index = 0;
+                if (ParseInt(v, index)) o.deviceIndex = index;
+                else o.deviceName = v;
+            }
+        } else if (arg == L"--resolution" || arg == L"--res") {
+            if (const wchar_t* v = needValue(i)) {
+                if (!ParseResolution(v, o.width, o.height)) {
+                    error = std::wstring(L"Could not read resolution: ") + v;
+                    ok = false;
+                }
+            }
+        } else if (arg == L"--fps") {
+            if (const wchar_t* v = needValue(i)) {
+                if (!ParseInt(v, o.fps) || o.fps == 0) {
+                    error = std::wstring(L"Could not read frame rate: ") + v;
+                    ok = false;
+                }
+            }
+        } else if (arg == L"--format") {
+            if (const wchar_t* v = needValue(i)) {
+                std::wstring f = Lower(v);
+                if (f == L"auto") o.format = PixelFormat::Auto;
+                else if (f == L"nv12") o.format = PixelFormat::NV12;
+                else if (f == L"yuy2" || f == L"yuyv") o.format = PixelFormat::YUY2;
+                else if (f == L"mjpg" || f == L"mjpeg") o.format = PixelFormat::MJPG;
+                else {
+                    error = std::wstring(L"Unknown format: ") + v;
+                    ok = false;
+                }
+            }
+        } else if (arg == L"--audio") {
+            if (const wchar_t* v = needValue(i)) o.audioDeviceName = v;
+        } else if (arg == L"--no-audio") {
+            o.audio = false;
+        } else if (arg == L"--fullscreen") {
+            o.fullscreen = true;
+        } else if (arg == L"--vsync") {
+            o.vsync = true;
+        } else if (arg == L"--full-range") {
+            o.fullRange = true;
+        } else {
+            error = std::wstring(L"Unknown option: ") + argv[i];
+            ok = false;
+        }
+    }
+
+    LocalFree(argv);
+    return ok;
+}
+
+}  // namespace lumo
