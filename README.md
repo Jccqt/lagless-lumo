@@ -18,6 +18,7 @@ allows, and that is all it does.
 ## Contents
 
 - [Quick start](#quick-start)
+- [If Windows blocks the app](#if-windows-blocks-the-app)
 - [Using it](#using-it)
 - [Getting the lowest delay](#getting-the-lowest-delay)
 - [Troubleshooting](#troubleshooting)
@@ -39,12 +40,36 @@ UVC cards), a free USB 3 port, and a graphics card with Direct3D 11.
 3. **Run `LaglessLumo.exe`.** It finds the card and its best low-delay format on its own. Press
    **F11** for fullscreen.
 
-Nothing is installed. To remove it, delete the folder. Windows SmartScreen may warn about an unknown
-app, because the build is not signed: click **More info**, then **Run anyway**.
+Nothing is installed. To remove it, delete the folder.
 
 It is being built and first tried with an Acasis VC-002 Pro card and a GTX 1660 Ti. Other UVC cards
 should work too, and a [capture card report](https://github.com/Jccqt/lagless-lumo/issues/new/choose)
 telling us how yours does is a big help.
+
+## If Windows blocks the app
+
+The app is not code-signed yet, so Windows may stop it the first time. Which message you see tells
+you which feature stopped it.
+
+**"Windows protected your PC" (Microsoft Defender SmartScreen).** Click **More info**, then
+**Run anyway**. You only need to do this once per download.
+
+**A message that mentions Smart App Control.**
+Smart App Control, on some Windows 11 PCs, blocks any app that is not signed and that Microsoft does
+not already know. It has no "run anyway" button, and building the app yourself does not get around
+it: it can block programs you compile on your own PC too. Your options are:
+
+- **Run it on a PC where Smart App Control is off or in evaluation mode.** Check under
+  **Windows Security > App & browser control > Smart App Control settings**.
+- **Turn Smart App Control off** in that same place, if you are comfortable with that. Read this
+  first: on older Windows 11 builds, once it is off it cannot be turned back on without resetting or
+  reinstalling Windows. Microsoft says recent updates removed that limit, but check that your PC is
+  fully updated before you rely on it. Windows Security and Microsoft Defender keep protecting you
+  either way.
+
+Lagless Lumo is not signed today, and there is no date for when it will be. The source is
+open, and the exe on the Actions page is built from it by GitHub's own servers, so you can check
+exactly what you run.
 
 ## Using it
 
@@ -118,6 +143,7 @@ The log file `lagless-lumo.log` sits next to `LaglessLumo.exe`. Please attach it
 | Colors look washed out or too dark | Press R to switch the color range. |
 | No sound | Run `--list` to see the audio inputs, then pick the card's with `--audio "part of name"`. Also check the Windows default output device. |
 | Sound has small clicks now and then | The card and your speakers run on slightly different clocks, so Lagless Lumo drops a tiny bit of sound to stay in sync instead of falling behind. Tell us if it happens often. |
+| Windows will not start the app | See [If Windows blocks the app](#if-windows-blocks-the-app). |
 
 ## Why it is fast
 
