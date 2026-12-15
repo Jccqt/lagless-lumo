@@ -1,10 +1,13 @@
-// The application: window, main loop, keys, and the title-bar stats.
+// The application: window, keys, title-bar stats, and the render thread.
 #pragma once
 
 #include <windows.h>
 
-#include <memory>
+#include <atomic>
+#include <cstdint>
+#include <mutex>
 #include <string>
+#include <vector>
 
 #include "audio_passthrough.h"
 #include "options.h"
@@ -13,9 +16,25 @@
 
 namespace lumo {
 
+// Where a frame's in-app delay goes, from arriving to being handed to Windows.
+enum DelayStage { kStageWake, kStageCopy, kStageWait, kStagePresent, kStageCount };
+
+struct DelayStats {
+    uint32_t frames = 0;
+    double totalSum = 0.0;
+    double totalMax = 0.0;
+    double stageSum[kStageCount] = {};
+    double stageMax[kStageCount] = {};
+    double slowest[kStageCount] = {};  // the stages of the slowest frame
+
+    void Add(const double stages[kStageCount]);
+};
+
 class App {
 public:
-    explicit App(const Options& options);
+    // options: what this run uses. saved: what the settings file holds,
+    // which the settings menu changes and writes back.
+    App(const Options& options, const Options& saved);
     ~App();
 
     // Returns the process exit code.
@@ -24,9 +43,22 @@ public:
 private:
     bool CreateMainWindow();
     bool StartDevices();
-    void MainLoop();
-    void OnNewFrame();
-    void UpdateTitle(bool force);
+    void StartAudio();
+    void StopDevices();
+    void RestartDevices();
+    bool StartRenderThread();
+    void StopRenderThread();
+    void WakeRenderThread();
+    static DWORD WINAPI RenderThreadProc(void* param);
+    void RenderLoop();
+
+    void ShowSettingsMenu(POINT screenPoint);
+    void HandleMenuCommand(UINT command);
+    void SetVsync(bool on);
+    void SetFullRange(bool on);
+    void SetShowStats(bool on);
+    void UpdateTitle();
+    void LogDelay();
     void ToggleFullscreen();
     void ShowError(const std::wstring& text);
 
@@ -34,27 +66,43 @@ private:
     LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 
     Options options_;
+    Options saved_;
     HWND hwnd_ = nullptr;
-    bool quit_ = false;
+    bool quitPosted_ = false;
 
     Renderer renderer_;
     VideoCapture capture_;
     AudioPassthrough audio_;
     std::wstring videoName_;
+    VideoDevice video_;
+    bool captureRunning_ = false;
+
+    // What the settings menu listed when it was last opened.
+    std::vector<VideoDevice> menuVideoDevices_;
+    std::vector<VideoFormat> menuFormats_;
+    std::vector<AudioDevice> menuAudioDevices_;
 
     bool fullscreen_ = false;
     WINDOWPLACEMENT windowedPlacement_ = {sizeof(WINDOWPLACEMENT)};
-    bool showStats_ = true;
-    bool needsRedraw_ = false;
 
-    // Stats for the title bar, reset every second.
+    // The render thread draws every frame, so window messages (mouse moves,
+    // title updates, dragging the window, menus) never delay one.
+    HANDLE renderThread_ = nullptr;
+    HANDLE stopEvent_ = nullptr;  // manual reset: the render thread should exit
+    HANDLE wakeEvent_ = nullptr;  // auto reset: resize and redraw
+    std::atomic<uint64_t> framesOverwritten_{0};
+
+    // Delay stats, filled by the render thread.
     LARGE_INTEGER qpcFrequency_ = {};
-    LONGLONG statsStart_ = 0;
-    uint64_t statsCapturedStart_ = 0;
-    uint64_t statsReplacedStart_ = 0;
-    uint32_t statsPresented_ = 0;
-    double statsLatencySum_ = 0.0;
-    double statsLatencyMax_ = 0.0;
+    std::mutex statsMutex_;
+    DelayStats titleStats_;  // reset every second
+    DelayStats logStats_;    // reset every 10 seconds
+    uint32_t titlePresented_ = 0;
+
+    LONGLONG titleStart_ = 0;
+    uint64_t titleCapturedStart_ = 0;
+    uint64_t titleSkippedStart_ = 0;
+    int titleTicks_ = 0;
 };
 
 }  // namespace lumo

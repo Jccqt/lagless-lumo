@@ -22,6 +22,8 @@ std::wstring Lower(std::wstring s) {
     return s;
 }
 
+}  // namespace
+
 // Accepts "1920x1080", "1080p", "720p", "4k".
 bool ParseResolution(const std::wstring& text, int& w, int& h) {
     std::wstring t = Lower(text);
@@ -35,13 +37,23 @@ bool ParseResolution(const std::wstring& text, int& w, int& h) {
            h > 0;
 }
 
-}  // namespace
+bool ParsePixelFormat(const std::wstring& text, PixelFormat& format) {
+    const std::wstring f = Lower(text);
+    if (f == L"auto") format = PixelFormat::Auto;
+    else if (f == L"nv12") format = PixelFormat::NV12;
+    else if (f == L"yuy2" || f == L"yuyv") format = PixelFormat::YUY2;
+    else if (f == L"mjpg" || f == L"mjpeg") format = PixelFormat::MJPG;
+    else if (f == L"rgb24") format = PixelFormat::RGB24;
+    else return false;
+    return true;
+}
 
 const wchar_t* PixelFormatName(PixelFormat format) {
     switch (format) {
         case PixelFormat::NV12: return L"NV12";
         case PixelFormat::YUY2: return L"YUY2";
         case PixelFormat::MJPG: return L"MJPG";
+        case PixelFormat::RGB24: return L"RGB24";
         default: return L"auto";
     }
 }
@@ -51,12 +63,15 @@ std::wstring HelpText() {
 
 Usage: LaglessLumo.exe [options]
 
+Settings chosen in the app's menu are saved in lagless-lumo.ini next to the exe.
+Options given here override them for this run only.
+
   --list                  List video and audio capture devices and their formats, then exit.
   --device <n|name>       Video device to use, by number from --list or part of its name.
                           Default: the first device that looks like a capture card.
   --resolution <WxH>      Capture resolution, e.g. 1920x1080, 1080p, 720p, 4k. Default 1920x1080.
   --fps <n>               Capture frame rate. Default 60.
-  --format <f>            auto, nv12, yuy2 or mjpg. Default auto (prefers uncompressed NV12/YUY2).
+  --format <f>            auto, nv12, yuy2, mjpg or rgb24. Default auto (prefers uncompressed NV12/YUY2).
   --audio <name>          Audio input to play, by part of its name. Default: the card's own audio.
   --no-audio              Do not play audio.
   --fullscreen            Start in fullscreen.
@@ -65,6 +80,7 @@ Usage: LaglessLumo.exe [options]
   --help                  Show this help.
 
 Keys:
+  Right-click or Tab             Settings menu
   F11, Alt+Enter, double-click   Toggle fullscreen
   Esc                            Leave fullscreen
   M                              Mute or unmute audio
@@ -101,8 +117,13 @@ bool ParseOptions(Options& o, std::wstring& error) {
         } else if (arg == L"--device") {
             if (const wchar_t* v = needValue(i)) {
                 int index = 0;
-                if (ParseInt(v, index)) o.deviceIndex = index;
-                else o.deviceName = v;
+                o.deviceFromSettings = false;
+                if (ParseInt(v, index)) {
+                    o.deviceIndex = index;
+                    o.deviceName.clear();
+                } else {
+                    o.deviceName = v;
+                }
             }
         } else if (arg == L"--resolution" || arg == L"--res") {
             if (const wchar_t* v = needValue(i)) {
@@ -120,12 +141,7 @@ bool ParseOptions(Options& o, std::wstring& error) {
             }
         } else if (arg == L"--format") {
             if (const wchar_t* v = needValue(i)) {
-                std::wstring f = Lower(v);
-                if (f == L"auto") o.format = PixelFormat::Auto;
-                else if (f == L"nv12") o.format = PixelFormat::NV12;
-                else if (f == L"yuy2" || f == L"yuyv") o.format = PixelFormat::YUY2;
-                else if (f == L"mjpg" || f == L"mjpeg") o.format = PixelFormat::MJPG;
-                else {
+                if (!ParsePixelFormat(v, o.format)) {
                     error = std::wstring(L"Unknown format: ") + v;
                     ok = false;
                 }
@@ -134,6 +150,7 @@ bool ParseOptions(Options& o, std::wstring& error) {
             if (const wchar_t* v = needValue(i)) o.audioDeviceName = v;
         } else if (arg == L"--no-audio") {
             o.audio = false;
+            o.audioDeviceName.clear();
         } else if (arg == L"--fullscreen") {
             o.fullscreen = true;
         } else if (arg == L"--vsync") {

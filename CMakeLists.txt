@@ -35,6 +35,8 @@ add_executable(LaglessLumo WIN32
     src/options.h
     src/renderer.cpp
     src/renderer.h
+    src/settings.cpp
+    src/settings.h
     src/video_capture.cpp
     src/video_capture.h
 )

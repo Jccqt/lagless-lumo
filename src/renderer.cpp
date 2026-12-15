@@ -14,9 +14,11 @@ using Microsoft::WRL::ComPtr;
 namespace lumo {
 namespace {
 
-// Pass 1 turns the captured YUV frame into an RGB texture at the frame's
-// own size, reading exact pixels. Pass 2 scales that texture to the window
-// with bilinear filtering.
+// NV12, the usual format: one pass reads the Y and UV planes with bilinear
+// filtering at the window's size, converts to RGB and writes the result
+// straight to the screen. YUY2 packs two pixels per texel, which cannot be
+// filtered directly, so it is first converted to an RGB texture at the
+// frame's own size (exact pixels) and then scaled.
 const char kShaderSource[] = R"(
 cbuffer Constants : register(b0) {
     float yOffset;
@@ -53,10 +55,9 @@ float4 YuvToRgb(float y, float u, float v) {
     return float4(saturate(rgb), 1);
 }
 
-float4 Nv12PS(VsOut i) : SV_Target {
-    int2 p = int2(i.pos.xy);
-    float y = planeA.Load(int3(p, 0)).r;
-    float2 c = planeB.Load(int3(p >> 1, 0)).rg;
+float4 Nv12ScalePS(VsOut i) : SV_Target {
+    float y = planeA.Sample(linearSampler, i.uv).r;
+    float2 c = planeB.Sample(linearSampler, i.uv).rg;
     return YuvToRgb(y, c.r, c.g);
 }
 
@@ -100,6 +101,10 @@ ComPtr<ID3DBlob> Compile(const char* entry, const char* target) {
 
 void CopyRows(BYTE* dst, UINT dstPitch, const BYTE* src, LONG srcPitch, UINT rowBytes,
               UINT rows) {
+    if (srcPitch > 0 && static_cast<UINT>(srcPitch) == dstPitch && dstPitch == rowBytes) {
+        std::memcpy(dst, src, static_cast<size_t>(rowBytes) * rows);  // one block, no gaps
+        return;
+    }
     for (UINT y = 0; y < rows; ++y) {
         std::memcpy(dst + static_cast<size_t>(y) * dstPitch,
                     src + static_cast<ptrdiff_t>(y) * srcPitch, rowBytes);
@@ -133,6 +138,12 @@ bool Renderer::Init(HWND hwnd) {
 
     ComPtr<IDXGIDevice> dxgiDevice;
     device_.As(&dxgiDevice);
+    // Ask the GPU scheduler to run our work ahead of other apps'. Windows
+    // only allows this for some accounts, so a refusal is fine.
+    if (FAILED(dxgiDevice->SetGPUThreadPriority(7))) dxgiDevice->SetGPUThreadPriority(0);
+    INT gpuPriority = 0;
+    dxgiDevice->GetGPUThreadPriority(&gpuPriority);
+    Log(L"GPU thread priority: %d", gpuPriority);
     ComPtr<IDXGIAdapter> adapter;
     dxgiDevice->GetAdapter(&adapter);
     DXGI_ADAPTER_DESC adapterDesc = {};
@@ -208,6 +219,8 @@ void Renderer::Shutdown() {
     planeBSrv_.Reset();
     planeA_.Reset();
     planeB_.Reset();
+    for (auto& slot : staging_) slot = StagingSlot{};
+    hasFrame_ = false;
     backBufferRtv_.Reset();
     swapChain_.Reset();
     context_.Reset();
@@ -216,7 +229,7 @@ void Renderer::Shutdown() {
 
 bool Renderer::CreateShaders() {
     ComPtr<ID3DBlob> vs = Compile("FullscreenVS", "vs_4_0");
-    ComPtr<ID3DBlob> nv12 = Compile("Nv12PS", "ps_4_0");
+    ComPtr<ID3DBlob> nv12 = Compile("Nv12ScalePS", "ps_4_0");
     ComPtr<ID3DBlob> yuy2 = Compile("Yuy2PS", "ps_4_0");
     ComPtr<ID3DBlob> copy = Compile("CopyPS", "ps_4_0");
     if (!vs || !nv12 || !yuy2 || !copy) return false;
@@ -224,7 +237,7 @@ bool Renderer::CreateShaders() {
     if (FAILED(device_->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr,
                                            &fullscreenVs_)) ||
         FAILED(device_->CreatePixelShader(nv12->GetBufferPointer(), nv12->GetBufferSize(),
-                                          nullptr, &nv12Ps_)) ||
+                                          nullptr, &nv12ScalePs_)) ||
         FAILED(device_->CreatePixelShader(yuy2->GetBufferPointer(), yuy2->GetBufferSize(),
                                           nullptr, &yuy2Ps_)) ||
         FAILED(device_->CreatePixelShader(copy->GetBufferPointer(), copy->GetBufferSize(),
@@ -289,10 +302,15 @@ bool Renderer::EnsureFrameTextures(const FrameFormat& format) {
     rgb_.Reset();
     rgbRtv_.Reset();
     rgbSrv_.Reset();
+    for (auto& slot : staging_) slot = StagingSlot{};
+    nextStaging_ = 0;
+    hasFrame_ = false;
     format_ = format;
 
-    auto makeDynamic = [&](UINT w, UINT h, DXGI_FORMAT fmt, ComPtr<ID3D11Texture2D>& tex,
-                           ComPtr<ID3D11ShaderResourceView>& srv) {
+    // A GPU-memory plane the shaders read, plus one staging copy per slot.
+    auto makePlane = [&](UINT w, UINT h, DXGI_FORMAT fmt, ComPtr<ID3D11Texture2D>& tex,
+                         ComPtr<ID3D11ShaderResourceView>& srv,
+                         ComPtr<ID3D11Texture2D> StagingSlot::*member) {
         D3D11_TEXTURE2D_DESC d = {};
         d.Width = w;
         d.Height = h;
@@ -300,21 +318,30 @@ bool Renderer::EnsureFrameTextures(const FrameFormat& format) {
         d.ArraySize = 1;
         d.Format = fmt;
         d.SampleDesc.Count = 1;
-        d.Usage = D3D11_USAGE_DYNAMIC;
+        d.Usage = D3D11_USAGE_DEFAULT;
         d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(device_->CreateTexture2D(&d, nullptr, &tex)) ||
+            FAILED(device_->CreateShaderResourceView(tex.Get(), nullptr, &srv))) {
+            return false;
+        }
+        d.Usage = D3D11_USAGE_STAGING;
+        d.BindFlags = 0;
         d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        return SUCCEEDED(device_->CreateTexture2D(&d, nullptr, &tex)) &&
-               SUCCEEDED(device_->CreateShaderResourceView(tex.Get(), nullptr, &srv));
+        for (auto& slot : staging_) {
+            if (FAILED(device_->CreateTexture2D(&d, nullptr, &(slot.*member)))) return false;
+        }
+        return true;
     };
 
     bool ok = false;
     if (format.subtype == MFVideoFormat_NV12) {
-        ok = makeDynamic(format.width, format.height, DXGI_FORMAT_R8_UNORM, planeA_, planeASrv_) &&
-             makeDynamic(format.width / 2, format.height / 2, DXGI_FORMAT_R8G8_UNORM, planeB_,
-                         planeBSrv_);
+        ok = makePlane(format.width, format.height, DXGI_FORMAT_R8_UNORM, planeA_, planeASrv_,
+                       &StagingSlot::a) &&
+             makePlane(format.width / 2, format.height / 2, DXGI_FORMAT_R8G8_UNORM, planeB_,
+                       planeBSrv_, &StagingSlot::b);
     } else if (format.subtype == MFVideoFormat_YUY2) {
-        ok = makeDynamic(format.width / 2, format.height, DXGI_FORMAT_R8G8B8A8_UNORM, planeA_,
-                         planeASrv_);
+        ok = makePlane(format.width / 2, format.height, DXGI_FORMAT_R8G8B8A8_UNORM, planeA_,
+                       planeASrv_, &StagingSlot::a);
     }
     if (!ok) {
         Log(L"Could not create textures for %ux%u %s.", format.width, format.height,
@@ -323,24 +350,46 @@ bool Renderer::EnsureFrameTextures(const FrameFormat& format) {
         return false;
     }
 
-    D3D11_TEXTURE2D_DESC d = {};
-    d.Width = format.width;
-    d.Height = format.height;
-    d.MipLevels = 1;
-    d.ArraySize = 1;
-    d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    d.SampleDesc.Count = 1;
-    d.Usage = D3D11_USAGE_DEFAULT;
-    d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-    if (FAILED(device_->CreateTexture2D(&d, nullptr, &rgb_)) ||
-        FAILED(device_->CreateRenderTargetView(rgb_.Get(), nullptr, &rgbRtv_)) ||
-        FAILED(device_->CreateShaderResourceView(rgb_.Get(), nullptr, &rgbSrv_))) {
-        Log(L"Could not create the RGB texture.");
-        planeA_.Reset();
-        rgbSrv_.Reset();
-        return false;
+    if (format.subtype == MFVideoFormat_YUY2) {
+        D3D11_TEXTURE2D_DESC d = {};
+        d.Width = format.width;
+        d.Height = format.height;
+        d.MipLevels = 1;
+        d.ArraySize = 1;
+        d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        d.SampleDesc.Count = 1;
+        d.Usage = D3D11_USAGE_DEFAULT;
+        d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(device_->CreateTexture2D(&d, nullptr, &rgb_)) ||
+            FAILED(device_->CreateRenderTargetView(rgb_.Get(), nullptr, &rgbRtv_)) ||
+            FAILED(device_->CreateShaderResourceView(rgb_.Get(), nullptr, &rgbSrv_))) {
+            Log(L"Could not create the RGB texture.");
+            planeA_.Reset();
+            rgbSrv_.Reset();
+            return false;
+        }
     }
     return true;
+}
+
+// Maps the first free staging slot for writing. A slot the GPU is still
+// copying from is skipped rather than waited on.
+bool Renderer::MapStaging(int& slot, D3D11_MAPPED_SUBRESOURCE& mapped) {
+    for (int tries = 0; tries < kStagingCount; ++tries) {
+        const int s = (nextStaging_ + tries) % kStagingCount;
+        HRESULT hr = context_->Map(staging_[s].a.Get(), 0, D3D11_MAP_WRITE,
+                                   D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
+        if (SUCCEEDED(hr)) {
+            slot = s;
+            nextStaging_ = (s + 1) % kStagingCount;
+            return true;
+        }
+        if (hr != DXGI_ERROR_WAS_STILL_DRAWING) return false;
+    }
+    // Every slot is busy (the GPU is far behind): wait for the oldest.
+    slot = nextStaging_;
+    nextStaging_ = (slot + 1) % kStagingCount;
+    return SUCCEEDED(context_->Map(staging_[slot].a.Get(), 0, D3D11_MAP_WRITE, 0, &mapped));
 }
 
 bool Renderer::UploadFrame(const CapturedFrame& frame) {
@@ -371,53 +420,62 @@ bool Renderer::UploadFrame(const CapturedFrame& frame) {
         }
     }
 
-    bool ok = true;
+    bool ok = false;
+    int slot = 0;
     D3D11_MAPPED_SUBRESOURCE mapped = {};
-    if (f.subtype == MFVideoFormat_NV12) {
-        if (SUCCEEDED(context_->Map(planeA_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+    if (MapStaging(slot, mapped)) {
+        ok = true;
+        ID3D11Texture2D* a = staging_[slot].a.Get();
+        if (f.subtype == MFVideoFormat_NV12) {
             CopyRows(static_cast<BYTE*>(mapped.pData), mapped.RowPitch, data, pitch, f.width,
                      f.height);
-            context_->Unmap(planeA_.Get(), 0);
+            context_->Unmap(a, 0);
+
+            // The UV plane follows the Y plane. Some drivers pad the Y plane to
+            // a multiple of 16 rows (1080 -> 1088); the buffer's length shows that.
+            UINT yRows = f.height;
+            DWORD length = 0;
+            const UINT paddedRows = (f.height + 15) & ~15u;
+            if (pitch > 0 && paddedRows != f.height &&
+                SUCCEEDED(buffer->GetCurrentLength(&length)) &&
+                length >= static_cast<DWORD>(pitch) * paddedRows * 3 / 2) {
+                yRows = paddedRows;
+            }
+            const BYTE* uv = data + static_cast<ptrdiff_t>(pitch) * yRows;
+            ID3D11Texture2D* b = staging_[slot].b.Get();
+            // Slot b is used in step with slot a, so it is free too.
+            if (SUCCEEDED(context_->Map(b, 0, D3D11_MAP_WRITE, 0, &mapped))) {
+                CopyRows(static_cast<BYTE*>(mapped.pData), mapped.RowPitch, uv, pitch,
+                         (f.width / 2) * 2, f.height / 2);
+                context_->Unmap(b, 0);
+                context_->CopyResource(planeA_.Get(), a);
+                context_->CopyResource(planeB_.Get(), b);
+            } else {
+                ok = false;
+            }
         } else {
-            ok = false;
-        }
-        // The UV plane follows the Y plane. Some drivers pad the Y plane to a
-        // multiple of 16 rows (1080 -> 1088); the buffer's length shows that.
-        UINT yRows = f.height;
-        DWORD length = 0;
-        const UINT paddedRows = (f.height + 15) & ~15u;
-        if (pitch > 0 && paddedRows != f.height && SUCCEEDED(buffer->GetCurrentLength(&length)) &&
-            length >= static_cast<DWORD>(pitch) * paddedRows * 3 / 2) {
-            yRows = paddedRows;
-        }
-        const BYTE* uv = data + static_cast<ptrdiff_t>(pitch) * yRows;
-        if (ok && SUCCEEDED(context_->Map(planeB_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
-            CopyRows(static_cast<BYTE*>(mapped.pData), mapped.RowPitch, uv, pitch,
-                     (f.width / 2) * 2, f.height / 2);
-            context_->Unmap(planeB_.Get(), 0);
-        } else {
-            ok = false;
-        }
-    } else {
-        if (SUCCEEDED(context_->Map(planeA_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
             CopyRows(static_cast<BYTE*>(mapped.pData), mapped.RowPitch, data, pitch,
                      (f.width / 2) * 4, f.height);
-            context_->Unmap(planeA_.Get(), 0);
-        } else {
-            ok = false;
+            context_->Unmap(a, 0);
+            context_->CopyResource(planeA_.Get(), a);
         }
     }
 
     if (locked2d) buffer2d->Unlock2D();
     else buffer->Unlock();
 
-    if (ok) ConvertToRgb();
-    return ok;
+    if (!ok) return false;
+    if (f.subtype == MFVideoFormat_YUY2) ConvertToRgb();
+    hasFrame_ = true;
+    return true;
 }
 
-void Renderer::ConvertToRgb() {
+// Writes the color range constants, only when the range has changed.
+void Renderer::UpdateConstants() {
+    const bool full = fullRange_.load();
+    if (constantsRange_ == (full ? 1 : 0)) return;
     Constants c = {};
-    if (fullRange_) {
+    if (full) {
         c.yOffset = 0.0f;
         c.yScale = 1.0f;
         c.cScale = 1.0f;
@@ -431,7 +489,13 @@ void Renderer::ConvertToRgb() {
     if (SUCCEEDED(context_->Map(constants_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
         std::memcpy(mapped.pData, &c, sizeof(c));
         context_->Unmap(constants_.Get(), 0);
+        constantsRange_ = full ? 1 : 0;
     }
+}
+
+// YUY2 only: converts the packed frame to RGB at its own size.
+void Renderer::ConvertToRgb() {
+    UpdateConstants();
 
     D3D11_VIEWPORT vp = {};
     vp.Width = static_cast<float>(format_.width);
@@ -446,18 +510,13 @@ void Renderer::ConvertToRgb() {
     context_->VSSetShader(fullscreenVs_.Get(), nullptr, 0);
     ID3D11Buffer* cb = constants_.Get();
     context_->PSSetConstantBuffers(0, 1, &cb);
-    ID3D11ShaderResourceView* srvs[2] = {planeASrv_.Get(), planeBSrv_.Get()};
-    if (format_.subtype == MFVideoFormat_NV12) {
-        context_->PSSetShader(nv12Ps_.Get(), nullptr, 0);
-        context_->PSSetShaderResources(0, 2, srvs);
-    } else {
-        context_->PSSetShader(yuy2Ps_.Get(), nullptr, 0);
-        context_->PSSetShaderResources(0, 1, srvs);
-    }
+    context_->PSSetShader(yuy2Ps_.Get(), nullptr, 0);
+    ID3D11ShaderResourceView* srv = planeASrv_.Get();
+    context_->PSSetShaderResources(0, 1, &srv);
     context_->Draw(3, 0);
 
-    ID3D11ShaderResourceView* none[2] = {nullptr, nullptr};
-    context_->PSSetShaderResources(0, 2, none);
+    ID3D11ShaderResourceView* none = nullptr;
+    context_->PSSetShaderResources(0, 1, &none);
 }
 
 bool Renderer::Present() {
@@ -466,9 +525,8 @@ bool Renderer::Present() {
     const float black[4] = {0, 0, 0, 1};
     ID3D11RenderTargetView* rtv = backBufferRtv_.Get();
     context_->OMSetRenderTargets(1, &rtv, nullptr);
-    context_->ClearRenderTargetView(rtv, black);
 
-    if (rgbSrv_ && format_.width && format_.height) {
+    if (hasFrame_ && format_.width && format_.height) {
         // Fit the frame inside the window and keep its shape.
         const float winW = static_cast<float>(backWidth_);
         const float winH = static_cast<float>(backHeight_);
@@ -482,22 +540,41 @@ bool Renderer::Present() {
         vp.Width = w;
         vp.Height = h;
         vp.MaxDepth = 1.0f;
+
+        // Only clear when there are black bars to paint.
+        if (vp.TopLeftX > 0.0f || vp.TopLeftY > 0.0f || vp.Width < winW || vp.Height < winH) {
+            context_->ClearRenderTargetView(rtv, black);
+        }
+
         context_->RSSetViewports(1, &vp);
         context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         context_->IASetInputLayout(nullptr);
         context_->VSSetShader(fullscreenVs_.Get(), nullptr, 0);
-        context_->PSSetShader(copyPs_.Get(), nullptr, 0);
-        ID3D11ShaderResourceView* srv = rgbSrv_.Get();
-        context_->PSSetShaderResources(0, 1, &srv);
         ID3D11SamplerState* sampler = linearSampler_.Get();
         context_->PSSetSamplers(0, 1, &sampler);
+        ID3D11ShaderResourceView* srvs[2] = {nullptr, nullptr};
+        if (format_.subtype == MFVideoFormat_NV12) {
+            UpdateConstants();
+            ID3D11Buffer* cb = constants_.Get();
+            context_->PSSetConstantBuffers(0, 1, &cb);
+            context_->PSSetShader(nv12ScalePs_.Get(), nullptr, 0);
+            srvs[0] = planeASrv_.Get();
+            srvs[1] = planeBSrv_.Get();
+        } else {
+            context_->PSSetShader(copyPs_.Get(), nullptr, 0);
+            srvs[0] = rgbSrv_.Get();
+        }
+        context_->PSSetShaderResources(0, 2, srvs);
         context_->Draw(3, 0);
-        ID3D11ShaderResourceView* none = nullptr;
-        context_->PSSetShaderResources(0, 1, &none);
+        ID3D11ShaderResourceView* none[2] = {nullptr, nullptr};
+        context_->PSSetShaderResources(0, 2, none);
+    } else {
+        context_->ClearRenderTargetView(rtv, black);
     }
 
-    const UINT interval = vsync_ ? 1 : 0;
-    const UINT flags = (!vsync_ && tearingSupported_) ? DXGI_PRESENT_ALLOW_TEARING : 0;
+    const bool vsync = vsync_.load();
+    const UINT interval = vsync ? 1 : 0;
+    const UINT flags = (!vsync && tearingSupported_) ? DXGI_PRESENT_ALLOW_TEARING : 0;
     HRESULT hr = swapChain_->Present(interval, flags);
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
         Log(L"The GPU device was lost: %s", HrToString(device_->GetDeviceRemovedReason()).c_str());

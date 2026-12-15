@@ -1,8 +1,10 @@
 #include "video_capture.h"
 
+#include <avrt.h>
 #include <mfapi.h>
 #include <mferror.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 
@@ -24,6 +26,7 @@ GUID SubtypeFor(PixelFormat format) {
         case PixelFormat::NV12: return MFVideoFormat_NV12;
         case PixelFormat::YUY2: return MFVideoFormat_YUY2;
         case PixelFormat::MJPG: return MFVideoFormat_MJPG;
+        case PixelFormat::RGB24: return MFVideoFormat_RGB24;
         default: return GUID_NULL;
     }
 }
@@ -187,12 +190,23 @@ bool VideoCapture::ConfigureFormat() {
     reader->SetStreamSelection(kVideoStream, TRUE);
 
     std::vector<VideoFormat> formats = NativeFormats(reader.Get());
+    {
+        std::lock_guard<std::mutex> lock(formatsMutex_);
+        formats_ = formats;
+    }
     if (formats.empty()) {
         Log(L"The device reports no video formats.");
         return false;
     }
 
-    const GUID wanted = SubtypeFor(options_.format);
+    GUID wanted = SubtypeFor(options_.format);
+    if (wanted != GUID_NULL &&
+        std::none_of(formats.begin(), formats.end(),
+                     [&](const VideoFormat& f) { return f.subtype == wanted; })) {
+        Log(L"The device has no %s format, so the best other format is used.",
+            PixelFormatName(options_.format));
+        wanted = GUID_NULL;
+    }
     const VideoFormat* best = nullptr;
     double bestCost = 1e300;
     for (const auto& f : formats) {
@@ -221,7 +235,7 @@ bool VideoCapture::ConfigureFormat() {
         std::fabs(native_.Fps() - options_.fps) > 0.5) {
         Log(L"Note: %dx%d @ %d fps was asked for, but the device does not offer it%s.",
             options_.width, options_.height, options_.fps,
-            options_.format == PixelFormat::Auto ? L"" : L" in that pixel format");
+            wanted == GUID_NULL ? L"" : L" in that pixel format");
     }
 
     ComPtr<IMFMediaType> nativeType;
@@ -342,9 +356,14 @@ void VideoCapture::Stop() {
 
 DWORD WINAPI VideoCapture::ThreadProc(void* param) {
     HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    // Capture is time-critical, so run it ahead of normal work.
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    // Capture is time-critical: let the Windows multimedia scheduler run
+    // this thread ahead of normal work, or at least raise its priority.
+    DWORD taskIndex = 0;
+    HANDLE task = AvSetMmThreadCharacteristicsW(L"Capture", &taskIndex);
+    if (task) AvSetMmThreadPriority(task, AVRT_PRIORITY_HIGH);
+    else SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     static_cast<VideoCapture*>(param)->Run();
+    if (task) AvRevertMmThreadCharacteristics(task);
     if (SUCCEEDED(hr)) CoUninitialize();
     return 0;
 }
@@ -401,6 +420,11 @@ void VideoCapture::Run() {
         }
         SetEvent(frameEvent_);
     }
+}
+
+std::vector<VideoFormat> VideoCapture::Formats() const {
+    std::lock_guard<std::mutex> lock(formatsMutex_);
+    return formats_;
 }
 
 bool VideoCapture::TakeLatest(CapturedFrame& frame) {

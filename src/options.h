@@ -1,16 +1,17 @@
-// Command-line options.
+// Options, from the settings file and then the command line.
 #pragma once
 
 #include <string>
 
 namespace lumo {
 
-enum class PixelFormat { Auto, NV12, YUY2, MJPG };
+enum class PixelFormat { Auto, NV12, YUY2, MJPG, RGB24 };
 
 struct Options {
     // Video
     int deviceIndex = -1;          // -1 = pick automatically
     std::wstring deviceName;       // part of the device name to match
+    bool deviceFromSettings = false;  // deviceName came from the settings file
     int width = 1920;
     int height = 1080;
     int fps = 60;
@@ -24,6 +25,7 @@ struct Options {
     bool fullscreen = false;
     bool vsync = false;
     bool fullRange = false;        // treat video as full-range (0-255) YUV
+    bool showStats = true;         // stats in the window title
 
     // Actions
     bool list = false;
@@ -36,5 +38,9 @@ bool ParseOptions(Options& options, std::wstring& error);
 std::wstring HelpText();
 
 const wchar_t* PixelFormatName(PixelFormat format);
+
+// Shared with the settings file. Return false if the text is not understood.
+bool ParseResolution(const std::wstring& text, int& width, int& height);
+bool ParsePixelFormat(const std::wstring& text, PixelFormat& format);
 
 }  // namespace lumo
