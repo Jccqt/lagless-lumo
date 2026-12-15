@@ -2,7 +2,7 @@
 
 A simple, open-source, low-latency viewer for HDMI capture cards on Windows.
 
-Plug a console (like a Nintendo Switch 2) into a USB capture card, open Lagless Lumo, and play
+Plug a console (like a Nintendo Switch) into a USB capture card, open Lagless Lumo, and play
 on your PC screen. It does one thing: show the picture and play the sound with as little delay as
 the hardware allows. No recording, no streaming, no accounts, no network access.
 
@@ -96,8 +96,9 @@ Example: `LaglessLumo.exe --resolution 1080p --fps 120 --fullscreen`
 ### Tips for the lowest delay
 
 - **Use 1080p at 60 fps.** On the Acasis VC-002 Pro, uncompressed video (NV12, YUY2) is available at
-  1080p60, while 4K60 and 1080p above 60 fps are sent as MJPEG, which adds decoding time. Setting the
-  Switch 2's TV resolution to 1080p avoids the card scaling a 4K signal down.
+  1080p60, while 4K60 and 1080p above 60 fps are sent as MJPEG, which adds decoding time. A Nintendo
+  Switch sends at most 1080p60, so it fits the uncompressed mode as it is. For a 4K source, set its
+  output to 1080p so the card does not have to scale it down.
 - Play in **fullscreen** with **vsync off** (the default). Turn vsync on with V if you see tearing
   lines and prefer smoothness over a few milliseconds.
 - Plug the card straight into the PC, not through a hub.
