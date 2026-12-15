@@ -1,8 +1,1 @@
 blank_issues_enabled: true
-contact_links:
-  - name: Report a security problem
-    url: https://github.com/Jccqt/lagless-lumo/blob/main/SECURITY.md
-    about: Please do not open a public issue for security problems. Read this page first.
-  - name: Windows will not start the app
-    url: https://github.com/Jccqt/lagless-lumo#if-windows-blocks-the-app
-    about: SmartScreen and Smart App Control can block the unsigned build. This explains what to do.
