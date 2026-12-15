@@ -1,51 +1,52 @@
 # Lagless Lumo
 
-A simple, open-source, low-latency viewer for HDMI capture cards on Windows.
+**A small, open-source, low-latency viewer for HDMI capture cards on Windows.**
 
-Plug a console (like a Nintendo Switch) into a USB capture card, open Lagless Lumo, and play
-on your PC screen. It does one thing: show the picture and play the sound with as little delay as
-the hardware allows. No recording, no streaming, no accounts, no network access.
+Plug a game console (like a Nintendo Switch) into a USB capture card, open Lagless Lumo, and play on
+your PC screen. It shows the picture and plays the sound with as little delay as your hardware
+allows, and that is all it does.
 
-> **Status: early version (0.1).** It builds and runs, but it has only just started being tested on
-> real hardware. Bug reports with your log file are very welcome.
+| It does | It does not |
+| --- | --- |
+| Show your capture card's video, fullscreen or in a window | Record or stream |
+| Play the card's sound on your speakers | Need an account, an installer or a network connection |
+| Pick the lowest-delay format by itself | Add overlays, filters or effects |
 
-## Why it is fast
+> **Status: early version (0.1).** It builds and runs, and testing on real hardware has just
+> started. Bug reports with your log file are very welcome.
 
-- **Uncompressed video first.** It picks the card's raw formats (NV12 or YUY2) when they exist, so
-  there is no JPEG decoding delay and no compression blur. MJPEG is only used when you ask for a mode
-  the card can only send compressed.
-- **Newest frame only.** Frames are never queued. If a new frame arrives before the old one is shown,
-  the old one is skipped.
-- **GPU color conversion.** The frame is copied to the graphics card once and converted to RGB there.
-- **Flip-model presentation** with at most one frame queued, and tearing allowed when vsync is off, so
-  a frame appears the moment it is ready instead of waiting for the monitor's next refresh.
-- **Direct audio passthrough** with WASAPI, keeping about 40 ms or less of sound queued.
+## Contents
 
-## Requirements
+- [Quick start](#quick-start)
+- [Using it](#using-it)
+- [Getting the lowest delay](#getting-the-lowest-delay)
+- [Troubleshooting](#troubleshooting)
+- [Why it is fast](#why-it-is-fast)
+- [Building from source](#building-from-source)
+- [Helping out](#helping-out)
 
-- Windows 10 or 11, 64-bit
-- A USB capture card that Windows sees as a camera (UVC), plugged into a USB 3 port
-- A graphics card with Direct3D 11
+## Quick start
+
+**You need** Windows 10 or 11 (64-bit), a USB capture card that Windows sees as a camera (most
+UVC cards), a free USB 3 port, and a graphics card with Direct3D 11.
+
+1. **Get the app.** There are no releases yet, so download the newest build:
+   open the [Actions tab](https://github.com/Jccqt/lagless-lumo/actions/workflows/build.yml), click
+   the newest run with a green check, and under **Artifacts** download
+   **LaglessLumo-windows-x64** (you need to be signed in to GitHub). Unzip it anywhere.
+2. **Connect.** Console HDMI to the card's **HDMI IN**, card to a USB 3 port on the PC. Close any
+   other app that might be using the card (OBS, Discord, the Camera app, a browser tab).
+3. **Run `LaglessLumo.exe`.** It finds the card and its best low-delay format on its own. Press
+   **F11** for fullscreen.
+
+Nothing is installed. To remove it, delete the folder. Windows SmartScreen may warn about an unknown
+app, because the build is not signed: click **More info**, then **Run anyway**.
 
 It is being built and first tried with an Acasis VC-002 Pro card and a GTX 1660 Ti. Other UVC cards
-should work too. Please tell us how yours does.
-
-## Download
-
-There are no releases yet. Every push builds the app on GitHub:
-
-1. Open the [Actions tab](https://github.com/Jccqt/lagless-lumo/actions/workflows/build.yml) and click the newest green run.
-2. Under **Artifacts**, download **LaglessLumo-windows-x64** (you need to be signed in to GitHub).
-3. Unzip it anywhere and run `LaglessLumo.exe`. Nothing needs to be installed.
-
-Windows SmartScreen may warn about an unknown app, because the build is not signed. Click
-**More info**, then **Run anyway**.
+should work too, and a [capture card report](https://github.com/Jccqt/lagless-lumo/issues/new/choose)
+telling us how yours does is a big help.
 
 ## Using it
-
-1. Connect the console's HDMI to the card's **HDMI IN**, and the card to a USB 3 port.
-2. Close any other app that uses the card (OBS, Discord, the Camera app, a browser tab).
-3. Run `LaglessLumo.exe`. It picks the capture card and its best low-latency format on its own.
 
 ### Keys
 
@@ -60,23 +61,24 @@ Windows SmartScreen may warn about an unknown app, because the build is not sign
 
 ### The title bar
 
-While windowed, the title bar shows the capture format, the frames per second coming in and shown,
-how many frames were skipped, and the **in-app delay**: the time from a frame arriving from the card
-to Lagless Lumo handing it to Windows to display. It does not include the card's own delay, USB
-transfer, or your monitor, so the delay you feel is higher. To measure the whole chain, film the TV
-and the PC screen side by side with a phone's slow-motion camera.
+While windowed, the title bar shows the capture format, frames per second coming in and shown, how
+many frames were skipped, and the **in-app delay**: the time from a frame arriving from the card to
+Lagless Lumo handing it to Windows to display. The card, USB and your monitor add their own delay on
+top, so what you feel is higher. To measure the whole chain, see
+[Measuring delay](CONTRIBUTING.md#measuring-delay).
 
 ### Options
 
-Run from a terminal (Command Prompt or PowerShell) to see the output:
+Options are for when the automatic choice is not what you want. Run from Command Prompt or
+PowerShell to see the output:
 
 ```
 LaglessLumo.exe --list
 ```
 
-lists every capture device, all its formats, and the audio inputs, and marks the ones it would use.
-The same list is saved in `lagless-lumo.log`. The terminal may show its prompt before the list
-finishes printing; press Enter to get it back.
+This lists every capture device, all of its formats and the audio inputs, and marks the ones it
+would use. The same list is saved in `lagless-lumo.log`. The terminal may show its prompt before the
+list finishes printing; press Enter to get it back.
 
 | Option | Meaning |
 | --- | --- |
@@ -93,33 +95,44 @@ finishes printing; press Enter to get it back.
 
 Example: `LaglessLumo.exe --resolution 1080p --fps 120 --fullscreen`
 
-### Tips for the lowest delay
+## Getting the lowest delay
 
 - **Use 1080p at 60 fps.** On the Acasis VC-002 Pro, uncompressed video (NV12, YUY2) is available at
   1080p60, while 4K60 and 1080p above 60 fps are sent as MJPEG, which adds decoding time. A Nintendo
   Switch sends at most 1080p60, so it fits the uncompressed mode as it is. For a 4K source, set its
   output to 1080p so the card does not have to scale it down.
-- Play in **fullscreen** with **vsync off** (the default). Turn vsync on with V if you see tearing
-  lines and prefer smoothness over a few milliseconds.
-- Plug the card straight into the PC, not through a hub.
+- **Play fullscreen with vsync off** (the default). If you see tearing lines and prefer smoothness
+  over a few milliseconds, press V.
+- **Plug the card straight into the PC**, not through a USB hub.
 
 ## Troubleshooting
 
-The log file `lagless-lumo.log` is written next to `LaglessLumo.exe`. Attach it to bug reports.
+The log file `lagless-lumo.log` sits next to `LaglessLumo.exe`. Please attach it to any bug report.
 
-- **"No video capture device was found"**: try another USB 3 port, and check that the card shows up in
-  the Windows Camera app.
-- **"Could not open" the device**: another app is using it. Close OBS, Discord, the Camera app and
-  browser tabs, then try again.
-- **Black picture**: check the HDMI cable and that the console is on and docked. Some sources send
-  copy-protected (HDCP) video, which capture cards show as black.
-- **Wrong card picked**: run `--list` and use `--device` with its number or name.
-- **Colors look washed out or too dark**: press R to switch the color range.
-- **No sound**: run `--list` to see the audio inputs, then pick the card's with `--audio "part of name"`.
-  Also check the Windows default output device.
-- **Sound slowly gets choppy**: the card and your speakers run on slightly different clocks, and
-  Lagless Lumo drops a little audio to stay in sync instead of falling behind. Tell us if this is
-  frequent.
+| What you see | What to try |
+| --- | --- |
+| "No video capture device was found" | Try another USB 3 port, and check that the card shows up in the Windows Camera app. |
+| "Could not open" the device | Another app is using it. Close OBS, Discord, the Camera app and browser tabs, then try again. |
+| Black picture | Check the HDMI cable, and that the console is on and docked. Some sources send copy-protected (HDCP) video, which capture cards show as black. |
+| The wrong device is used | Run `--list` and pick yours with `--device` and its number or name. |
+| Colors look washed out or too dark | Press R to switch the color range. |
+| No sound | Run `--list` to see the audio inputs, then pick the card's with `--audio "part of name"`. Also check the Windows default output device. |
+| Sound has small clicks now and then | The card and your speakers run on slightly different clocks, so Lagless Lumo drops a tiny bit of sound to stay in sync instead of falling behind. Tell us if it happens often. |
+
+## Why it is fast
+
+- **Uncompressed video first.** It picks the card's raw formats (NV12 or YUY2) when they exist, so
+  there is no JPEG decoding delay and no compression blur. MJPEG is only used when you ask for a mode
+  the card can only send compressed.
+- **Newest frame only.** Frames are never queued. If a new frame arrives before the old one is shown,
+  the old one is skipped.
+- **Color conversion on the graphics card.** Each frame is copied to the GPU once and converted to
+  RGB there.
+- **Flip-model presentation** with at most one frame queued, and tearing allowed when vsync is off, so
+  a frame appears the moment it is ready instead of waiting for the monitor's next refresh.
+- **Direct audio passthrough** with WASAPI, keeping about 40 ms or less of sound queued.
+
+The full story, function by function, is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Building from source
 
@@ -130,24 +143,21 @@ cmake -S . -B build -A x64
 cmake --build build --config Release
 ```
 
-The app is at `build/Release/LaglessLumo.exe`. You can also open the folder in Visual Studio or VS
-Code with the CMake extension.
+The app is at `build\Release\LaglessLumo.exe`. [CONTRIBUTING.md](CONTRIBUTING.md) covers debug
+builds, testing without a capture card, and where things live in the code.
 
-## How the code is laid out
+## Helping out
 
-| File | Job |
-| --- | --- |
-| `src/main.cpp` | Starts up, reads options, prints `--list` |
-| `src/app.cpp` | Window, main loop, keys, title-bar stats |
-| `src/video_capture.cpp` | Opens the card with Media Foundation, picks the format, keeps the newest frame |
-| `src/renderer.cpp` | Direct3D 11: uploads the frame, converts YUV to RGB, presents |
-| `src/audio_passthrough.cpp` | WASAPI: plays the card's audio input on the speakers |
-| `src/device_info.cpp` | Finds video and audio devices and matches the card's audio to its video |
-| `src/options.cpp`, `src/log.cpp` | Command-line options and logging |
+You do not need to write code to help:
 
-## Contributing
+- **Tell us how your capture card works** with a
+  [capture card report](https://github.com/Jccqt/lagless-lumo/issues/new/choose).
+- **Report a bug** with your log file, using the bug report form on the same page.
+- **Fix or improve something.** [CONTRIBUTING.md](CONTRIBUTING.md) gets you set up and shows where
+  to start.
 
-Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) to get set up.
+Found a security problem? Please follow [SECURITY.md](SECURITY.md) instead of opening a public
+issue.
 
 ## How it started
 
@@ -156,4 +166,4 @@ Claude Duet, Anthropic's assistant app.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). Use it, change it and share it; just keep the license notice.
