@@ -1,5 +1,6 @@
 #include "app.h"
 
+#include <avrt.h>
 #include <mfapi.h>
 
 #include <algorithm>
@@ -13,20 +14,34 @@ namespace {
 constexpr wchar_t kWindowClass[] = L"LaglessLumoWindow";
 constexpr wchar_t kAppName[] = L"Lagless Lumo";
 
-double QpcToMs(LONGLONG ticks, LONGLONG frequency) {
-    return 1000.0 * static_cast<double>(ticks) / static_cast<double>(frequency);
-}
-
 }  // namespace
+
+void DelayStats::Add(const double stages[kStageCount]) {
+    double total = 0.0;
+    for (int i = 0; i < kStageCount; ++i) {
+        total += stages[i];
+        stageSum[i] += stages[i];
+        stageMax[i] = std::max(stageMax[i], stages[i]);
+    }
+    if (frames == 0 || total > totalMax) {
+        totalMax = total;
+        for (int i = 0; i < kStageCount; ++i) slowest[i] = stages[i];
+    }
+    totalSum += total;
+    frames++;
+}
 
 App::App(const Options& options) : options_(options) {
     QueryPerformanceFrequency(&qpcFrequency_);
+    showStats_ = true;
 }
 
 App::~App() {
-    audio_.Stop();
-    capture_.Stop();
+    StopRenderThread();
+    StopDevices();
     renderer_.Shutdown();
+    if (stopEvent_) CloseHandle(stopEvent_);
+    if (wakeEvent_) CloseHandle(wakeEvent_);
     if (hwnd_) DestroyWindow(hwnd_);
 }
 
@@ -37,7 +52,9 @@ void App::ShowError(const std::wstring& text) {
 }
 
 int App::Run() {
-    if (!CreateMainWindow()) {
+    stopEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    wakeEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (!stopEvent_ || !wakeEvent_ || !CreateMainWindow()) {
         ShowError(L"Could not create the window.");
         return 1;
     }
@@ -52,9 +69,26 @@ int App::Run() {
 
     ShowWindow(hwnd_, SW_SHOW);
     if (options_.fullscreen) ToggleFullscreen();
-    renderer_.Resize();
 
-    MainLoop();
+    if (!StartRenderThread()) {
+        ShowError(L"Could not start the render thread.");
+        return 1;
+    }
+
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    titleStart_ = now.QuadPart;
+    SetTimer(hwnd_, 1, 1000, nullptr);  // title-bar stats
+
+    MSG msg;
+    while (!quitPosted_ && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+
+    KillTimer(hwnd_, 1);
+    StopRenderThread();
+    StopDevices();
     return 0;
 }
 
@@ -117,6 +151,7 @@ bool App::StartDevices() {
         ShowError(L"Could not start capturing.");
         return false;
     }
+    captureRunning_ = true;
 
     if (options_.audio) {
         const auto audioDevices = EnumerateAudioCaptureDevices();
@@ -135,79 +170,172 @@ bool App::StartDevices() {
     return true;
 }
 
-void App::MainLoop() {
-    LARGE_INTEGER now;
-    QueryPerformanceCounter(&now);
-    statsStart_ = now.QuadPart;
+void App::StopDevices() {
+    audio_.Stop();
+    capture_.Stop();
+    captureRunning_ = false;
+}
 
-    // Wait for the swap chain to have room, then for the next captured
-    // frame, then draw it at once. A frame never waits behind another.
-    bool swapChainReady = false;
-    while (!quit_) {
-        HANDLE handle = swapChainReady ? capture_.FrameEvent() : renderer_.FrameLatencyWaitable();
-        DWORD r = MsgWaitForMultipleObjectsEx(1, &handle, 250, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+bool App::StartRenderThread() {
+    if (renderThread_) return true;
+    ResetEvent(stopEvent_);
+    renderThread_ = CreateThread(nullptr, 0, &App::RenderThreadProc, this, 0, nullptr);
+    return renderThread_ != nullptr;
+}
 
-        if (r == WAIT_OBJECT_0) {
-            if (!swapChainReady) {
-                swapChainReady = true;
-            } else {
-                OnNewFrame();
-                swapChainReady = false;
-            }
-        } else if (r == WAIT_OBJECT_0 + 1) {
+void App::StopRenderThread() {
+    if (!renderThread_) return;
+    SetEvent(stopEvent_);
+    // Keep handling window messages while waiting: Windows may need this
+    // thread to answer the render thread's swap chain calls.
+    for (;;) {
+        DWORD r = MsgWaitForMultipleObjects(1, &renderThread_, FALSE, 5000, QS_ALLINPUT);
+        if (r == WAIT_OBJECT_0) break;
+        if (r == WAIT_OBJECT_0 + 1) {
             MSG msg;
             while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-                if (msg.message == WM_QUIT) quit_ = true;
+                if (msg.message == WM_QUIT) {
+                    quitPosted_ = true;
+                    continue;
+                }
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
+            continue;
+        }
+        Log(L"The render thread did not stop in time.");
+        break;
+    }
+    CloseHandle(renderThread_);
+    renderThread_ = nullptr;
+}
+
+void App::WakeRenderThread() {
+    if (wakeEvent_) SetEvent(wakeEvent_);
+}
+
+DWORD WINAPI App::RenderThreadProc(void* param) {
+    // Drawing is as time-critical as capturing.
+    DWORD taskIndex = 0;
+    HANDLE task = AvSetMmThreadCharacteristicsW(L"Games", &taskIndex);
+    if (task) AvSetMmThreadPriority(task, AVRT_PRIORITY_HIGH);
+    else SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    static_cast<App*>(param)->RenderLoop();
+    if (task) AvRevertMmThreadCharacteristics(task);
+    return 0;
+}
+
+// Waits for a new frame and for room in the swap chain at the same time. A
+// new frame is copied to the GPU the moment it arrives, even while the swap
+// chain is still busy, and shown as soon as the swap chain has room. A
+// frame never waits behind another: a newer one replaces it.
+void App::RenderLoop() {
+    const HANDLE frameEvent = captureRunning_ ? capture_.FrameEvent() : nullptr;
+    const HANDLE swapEvent = renderer_.FrameLatencyWaitable();
+    const double toMs = 1000.0 / static_cast<double>(qpcFrequency_.QuadPart);
+
+    bool swapReady = false;
+    bool redraw = true;
+    bool pending = false;
+    LONGLONG arrival = 0, taken = 0, uploaded = 0;
+    renderer_.Resize();
+
+    for (;;) {
+        HANDLE handles[4];
+        DWORD count = 0;
+        handles[count++] = stopEvent_;
+        handles[count++] = wakeEvent_;
+        const DWORD frameIndex = frameEvent ? count : MAXDWORD;
+        if (frameEvent) handles[count++] = frameEvent;
+        const DWORD swapIndex = (!swapReady && swapEvent) ? count : MAXDWORD;
+        if (swapIndex != MAXDWORD) handles[count++] = swapEvent;
+
+        const DWORD r = WaitForMultipleObjects(count, handles, FALSE, INFINITE);
+        if (r == WAIT_FAILED) {
+            Log(L"The render thread could not wait: error %lu.", GetLastError());
+            break;
+        }
+        const DWORD index = r - WAIT_OBJECT_0;
+        if (index == 0) break;
+
+        // Claim whatever else is already signaled, without waiting.
+        bool gotFrame = index == frameIndex;
+        bool gotSwap = index == swapIndex;
+        if (!gotFrame && frameEvent && WaitForSingleObject(frameEvent, 0) == WAIT_OBJECT_0) {
+            gotFrame = true;
+        }
+        if (!gotSwap && swapIndex != MAXDWORD && WaitForSingleObject(swapEvent, 0) == WAIT_OBJECT_0) {
+            gotSwap = true;
+        }
+        if (gotSwap) swapReady = true;
+        if (index == 1) {
+            renderer_.Resize();  // does nothing if the size is unchanged
+            redraw = true;
         }
 
-        // Redraw after a resize even when no new frame is coming.
-        if (needsRedraw_ && swapChainReady && !quit_) {
-            needsRedraw_ = false;
-            renderer_.Present();
-            swapChainReady = false;
+        if (gotFrame) {
+            CapturedFrame frame;
+            if (capture_.TakeLatest(frame)) {
+                LARGE_INTEGER t;
+                QueryPerformanceCounter(&t);
+                const LONGLONG takenNow = t.QuadPart;
+                if (renderer_.UploadFrame(frame)) {
+                    QueryPerformanceCounter(&t);
+                    if (pending) framesOverwritten_++;  // the screen never showed it
+                    pending = true;
+                    arrival = frame.arrivalQpc;
+                    taken = takenNow;
+                    uploaded = t.QuadPart;
+                }
+            }
         }
-        UpdateTitle(false);
+
+        if (swapReady && (pending || redraw)) {
+            LARGE_INTEGER start, end;
+            QueryPerformanceCounter(&start);
+            if (!renderer_.Present()) {
+                PostMessageW(hwnd_, WM_APP + 1, 0, 0);  // tell the window thread
+                break;
+            }
+            QueryPerformanceCounter(&end);
+            if (pending) {
+                const double stages[kStageCount] = {
+                    (taken - arrival) * toMs, (uploaded - taken) * toMs,
+                    (start.QuadPart - uploaded) * toMs, (end.QuadPart - start.QuadPart) * toMs};
+                std::lock_guard<std::mutex> lock(statsMutex_);
+                titleStats_.Add(stages);
+                logStats_.Add(stages);
+            }
+            swapReady = false;
+            pending = false;
+            redraw = false;
+        }
     }
 }
 
-void App::OnNewFrame() {
-    CapturedFrame frame;
-    if (!capture_.TakeLatest(frame)) {
-        renderer_.Present();
-        return;
-    }
-    renderer_.UploadFrame(frame);
-    if (!renderer_.Present()) {
-        ShowError(L"The graphics device stopped working.");
-        quit_ = true;
-        return;
-    }
-
+void App::UpdateTitle() {
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
-    const double ms = QpcToMs(now.QuadPart - frame.arrivalQpc, qpcFrequency_.QuadPart);
-    statsPresented_++;
-    statsLatencySum_ += ms;
-    statsLatencyMax_ = std::max(statsLatencyMax_, ms);
-}
+    const double seconds =
+        static_cast<double>(now.QuadPart - titleStart_) / static_cast<double>(qpcFrequency_.QuadPart);
+    if (seconds <= 0.0) return;
 
-void App::UpdateTitle(bool force) {
-    LARGE_INTEGER now;
-    QueryPerformanceCounter(&now);
-    const double elapsedMs = QpcToMs(now.QuadPart - statsStart_, qpcFrequency_.QuadPart);
-    if (!force && elapsedMs < 1000.0) return;
-
-    const double seconds = elapsedMs / 1000.0;
-    const uint64_t captured = capture_.FramesCaptured() - statsCapturedStart_;
-    const uint64_t replaced = capture_.FramesReplaced() - statsReplacedStart_;
-    const double avgMs = statsPresented_ ? statsLatencySum_ / statsPresented_ : 0.0;
+    DelayStats stats;
+    {
+        std::lock_guard<std::mutex> lock(statsMutex_);
+        stats = titleStats_;
+        titleStats_ = DelayStats{};
+    }
+    const uint64_t skippedNow = capture_.FramesReplaced() + framesOverwritten_.load();
+    const uint64_t captured = capture_.FramesCaptured() - titleCapturedStart_;
+    const uint64_t skipped = skippedNow - titleSkippedStart_;
+    const double avgMs = stats.frames ? stats.totalSum / stats.frames : 0.0;
 
     wchar_t title[512];
     if (!showStats_) {
         _snwprintf_s(title, _countof(title), _TRUNCATE, L"%s", kAppName);
+    } else if (!captureRunning_) {
+        _snwprintf_s(title, _countof(title), _TRUNCATE, L"%s  |  no video device", kAppName);
     } else if (!capture_.Connected()) {
         _snwprintf_s(title, _countof(title), _TRUNCATE,
                      L"%s  |  %s disconnected, reconnecting...", kAppName, videoName_.c_str());
@@ -218,19 +346,37 @@ void App::UpdateTitle(bool force) {
             L"%s  |  %ux%u %s %.0f Hz  |  in %.0f fps, shown %.0f fps, skipped %llu  |  "
             L"in-app delay %.1f ms (max %.1f)  |  vsync %s  |  %s range%s",
             kAppName, f.width, f.height, SubtypeName(f.subtype).c_str(), f.Fps(),
-            captured / seconds, statsPresented_ / seconds,
-            static_cast<unsigned long long>(replaced), avgMs, statsLatencyMax_,
-            renderer_.Vsync() ? L"on" : L"off", renderer_.FullRange() ? L"full" : L"limited",
+            captured / seconds, stats.frames / seconds, static_cast<unsigned long long>(skipped),
+            avgMs, stats.totalMax, renderer_.Vsync() ? L"on" : L"off",
+            renderer_.FullRange() ? L"full" : L"limited",
             !audio_.Running() ? L"  |  no audio" : (audio_.Muted() ? L"  |  muted" : L""));
     }
     SetWindowTextW(hwnd_, title);
 
-    statsStart_ = now.QuadPart;
-    statsCapturedStart_ = capture_.FramesCaptured();
-    statsReplacedStart_ = capture_.FramesReplaced();
-    statsPresented_ = 0;
-    statsLatencySum_ = 0.0;
-    statsLatencyMax_ = 0.0;
+    titleStart_ = now.QuadPart;
+    titleCapturedStart_ = capture_.FramesCaptured();
+    titleSkippedStart_ = skippedNow;
+}
+
+// Writes where the delay went to the log, so a spike can be traced to the
+// step that caused it.
+void App::LogDelay() {
+    DelayStats s;
+    {
+        std::lock_guard<std::mutex> lock(statsMutex_);
+        s = logStats_;
+        logStats_ = DelayStats{};
+    }
+    if (s.frames == 0) return;
+    const double n = static_cast<double>(s.frames);
+    Log(L"Delay, last 10 s: avg %.2f ms, max %.2f ms over %u frames. Avg/max per step: "
+        L"wake %.2f/%.2f, copy %.2f/%.2f, wait %.2f/%.2f, present %.2f/%.2f. Slowest frame: "
+        L"wake %.2f, copy %.2f, wait %.2f, present %.2f.",
+        s.totalSum / n, s.totalMax, s.frames, s.stageSum[kStageWake] / n,
+        s.stageMax[kStageWake], s.stageSum[kStageCopy] / n, s.stageMax[kStageCopy],
+        s.stageSum[kStageWait] / n, s.stageMax[kStageWait], s.stageSum[kStagePresent] / n,
+        s.stageMax[kStagePresent], s.slowest[kStageWake], s.slowest[kStageCopy],
+        s.slowest[kStageWait], s.slowest[kStagePresent]);
 }
 
 void App::ToggleFullscreen() {
@@ -252,8 +398,7 @@ void App::ToggleFullscreen() {
                          SWP_FRAMECHANGED);
         fullscreen_ = false;
     }
-    renderer_.Resize();
-    needsRedraw_ = true;
+    WakeRenderThread();  // it resizes the swap chain to the new window size
 }
 
 LRESULT CALLBACK App::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -273,10 +418,17 @@ LRESULT CALLBACK App::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 LRESULT App::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_SIZE:
-            if (wp != SIZE_MINIMIZED) {
-                renderer_.Resize();
-                needsRedraw_ = true;
-            }
+            if (wp != SIZE_MINIMIZED) WakeRenderThread();
+            return 0;
+
+        case WM_TIMER:
+            UpdateTitle();
+            if (++titleTicks_ % 10 == 0) LogDelay();
+            return 0;
+
+        case WM_APP + 1:  // the render thread stopped because the GPU failed
+            ShowError(L"The graphics device stopped working.");
+            PostQuitMessage(1);
             return 0;
 
         case WM_ERASEBKGND:
@@ -314,21 +466,22 @@ LRESULT App::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 case 'M':
                     audio_.SetMuted(!audio_.Muted());
                     Log(L"Audio %s.", audio_.Muted() ? L"muted" : L"unmuted");
-                    UpdateTitle(true);
+                    UpdateTitle();
                     return 0;
                 case 'V':
                     renderer_.SetVsync(!renderer_.Vsync());
                     Log(L"Vsync %s.", renderer_.Vsync() ? L"on" : L"off");
-                    UpdateTitle(true);
+                    UpdateTitle();
                     return 0;
                 case 'R':
                     renderer_.SetFullRange(!renderer_.FullRange());
+                    WakeRenderThread();  // redraw with the new colors
                     Log(L"Color range: %s.", renderer_.FullRange() ? L"full" : L"limited");
-                    UpdateTitle(true);
+                    UpdateTitle();
                     return 0;
                 case 'I':
                     showStats_ = !showStats_;
-                    UpdateTitle(true);
+                    UpdateTitle();
                     return 0;
                 default:
                     break;
@@ -336,7 +489,7 @@ LRESULT App::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             break;
 
         case WM_CLOSE:
-            quit_ = true;
+            PostQuitMessage(0);
             return 0;
 
         case WM_DESTROY:
