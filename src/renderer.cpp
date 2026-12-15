@@ -138,6 +138,12 @@ bool Renderer::Init(HWND hwnd) {
 
     ComPtr<IDXGIDevice> dxgiDevice;
     device_.As(&dxgiDevice);
+    // Ask the GPU scheduler to run our work ahead of other apps'. Windows
+    // only allows this for some accounts, so a refusal is fine.
+    if (FAILED(dxgiDevice->SetGPUThreadPriority(7))) dxgiDevice->SetGPUThreadPriority(0);
+    INT gpuPriority = 0;
+    dxgiDevice->GetGPUThreadPriority(&gpuPriority);
+    Log(L"GPU thread priority: %d", gpuPriority);
     ComPtr<IDXGIAdapter> adapter;
     dxgiDevice->GetAdapter(&adapter);
     DXGI_ADAPTER_DESC adapterDesc = {};

@@ -1,5 +1,6 @@
 #include "video_capture.h"
 
+#include <avrt.h>
 #include <mfapi.h>
 #include <mferror.h>
 
@@ -342,9 +343,14 @@ void VideoCapture::Stop() {
 
 DWORD WINAPI VideoCapture::ThreadProc(void* param) {
     HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    // Capture is time-critical, so run it ahead of normal work.
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    // Capture is time-critical: let the Windows multimedia scheduler run
+    // this thread ahead of normal work, or at least raise its priority.
+    DWORD taskIndex = 0;
+    HANDLE task = AvSetMmThreadCharacteristicsW(L"Capture", &taskIndex);
+    if (task) AvSetMmThreadPriority(task, AVRT_PRIORITY_HIGH);
+    else SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     static_cast<VideoCapture*>(param)->Run();
+    if (task) AvRevertMmThreadCharacteristics(task);
     if (SUCCEEDED(hr)) CoUninitialize();
     return 0;
 }

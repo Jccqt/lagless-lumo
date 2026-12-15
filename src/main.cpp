@@ -1,6 +1,7 @@
 // Lagless Lumo: a simple, low-latency viewer for HDMI capture cards.
 #include <windows.h>
 #include <mfapi.h>
+#include <timeapi.h>
 
 #include <string>
 
@@ -24,6 +25,33 @@ void EnableDpiAwareness() {
     } else {
         SetProcessDPIAware();
     }
+}
+
+// Asks Windows to treat this process as time-critical: a higher priority
+// class, no power throttling ("efficiency mode") when the window is in the
+// background, and a 1 ms system timer. Each step is best effort.
+void RaiseProcessPriority() {
+    if (!SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS)) {
+        lumo::Log(L"Could not raise the process priority.");
+    }
+
+#ifndef PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION
+#define PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION 0x4
+#endif
+    PROCESS_POWER_THROTTLING_STATE throttling = {};
+    throttling.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+    throttling.ControlMask =
+        PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
+    throttling.StateMask = 0;  // never throttle
+    if (!SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &throttling,
+                               sizeof(throttling))) {
+        // Older Windows 10 builds do not know the timer flag; try without it.
+        throttling.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+        SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &throttling,
+                              sizeof(throttling));
+    }
+
+    timeBeginPeriod(1);
 }
 
 void PrintDeviceList() {
@@ -94,8 +122,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (options.list) {
         PrintDeviceList();
     } else {
+        RaiseProcessPriority();
+        // Run Media Foundation's own worker threads (where the card's frames
+        // are read) under the Windows multimedia scheduler too.
+        DWORD mfTask = 0;
+        const bool mfMmcss = SUCCEEDED(MFRegisterPlatformWithMMCSS(L"Capture", &mfTask, 0));
         lumo::App app(options);
         exitCode = app.Run();
+        if (mfMmcss) MFUnregisterPlatformFromMMCSS();
+        timeEndPeriod(1);
     }
 
     MFShutdown();
