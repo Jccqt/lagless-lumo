@@ -9,8 +9,6 @@ if(NOT WIN32)
     message(FATAL_ERROR "Lagless Lumo is a Windows application (Media Foundation, WASAPI, Direct3D 11).")
 endif()
 
-option(LUMO_D3D_DEBUG "Turn on the Direct3D 11 debug layer (needs Windows Graphics Tools)" OFF)
-
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -61,9 +59,5 @@ target_link_libraries(LaglessLumo PRIVATE
     ole32 oleaut32 uuid
     avrt cfgmgr32 shell32 user32 winmm
 )
-
-if(LUMO_D3D_DEBUG)
-    target_compile_definitions(LaglessLumo PRIVATE LUMO_D3D_DEBUG)
-endif()
 
 set_target_properties(LaglessLumo PROPERTIES OUTPUT_NAME "LaglessLumo")
