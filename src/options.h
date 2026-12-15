@@ -1,0 +1,40 @@
+// Command-line options.
+#pragma once
+
+#include <string>
+
+namespace lumo {
+
+enum class PixelFormat { Auto, NV12, YUY2, MJPG };
+
+struct Options {
+    // Video
+    int deviceIndex = -1;          // -1 = pick automatically
+    std::wstring deviceName;       // part of the device name to match
+    int width = 1920;
+    int height = 1080;
+    int fps = 60;
+    PixelFormat format = PixelFormat::Auto;
+
+    // Audio
+    bool audio = true;
+    std::wstring audioDeviceName;  // part of the audio input name to match
+
+    // Display
+    bool fullscreen = false;
+    bool vsync = false;
+    bool fullRange = false;        // treat video as full-range (0-255) YUV
+
+    // Actions
+    bool list = false;
+    bool help = false;
+};
+
+// Parses the process command line. On error, returns false and sets error.
+bool ParseOptions(Options& options, std::wstring& error);
+
+std::wstring HelpText();
+
+const wchar_t* PixelFormatName(PixelFormat format);
+
+}  // namespace lumo

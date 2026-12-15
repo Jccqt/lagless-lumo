@@ -1,0 +1,63 @@
+cmake_minimum_required(VERSION 3.20)
+
+project(LaglessLumo
+    VERSION 0.1.0
+    DESCRIPTION "A simple, low-latency viewer for HDMI capture cards on Windows"
+    LANGUAGES CXX)
+
+if(NOT WIN32)
+    message(FATAL_ERROR "Lagless Lumo is a Windows application (Media Foundation, WASAPI, Direct3D 11).")
+endif()
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+# Link the C++ runtime statically so the .exe runs without installing
+# the Visual C++ Redistributable.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+add_executable(LaglessLumo WIN32
+    src/main.cpp
+    src/app.cpp
+    src/app.h
+    src/audio_passthrough.cpp
+    src/audio_passthrough.h
+    src/device_info.cpp
+    src/device_info.h
+    src/log.cpp
+    src/log.h
+    src/options.cpp
+    src/options.h
+    src/renderer.cpp
+    src/renderer.h
+    src/video_capture.cpp
+    src/video_capture.h
+)
+
+target_compile_definitions(LaglessLumo PRIVATE
+    UNICODE _UNICODE
+    WIN32_LEAN_AND_MEAN NOMINMAX
+    _WIN32_WINNT=0x0A00 WINVER=0x0A00
+    LUMO_VERSION="${PROJECT_VERSION}"
+)
+
+if(MSVC)
+    target_compile_options(LaglessLumo PRIVATE /W4 /permissive- /utf-8 /MP)
+else()
+    target_compile_options(LaglessLumo PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+    target_link_options(LaglessLumo PRIVATE -municode -static)
+endif()
+
+target_link_libraries(LaglessLumo PRIVATE
+    d3d11 dxgi d3dcompiler
+    mfplat mf mfreadwrite mfuuid
+    ole32 oleaut32 uuid
+    avrt cfgmgr32 shell32 user32 winmm
+)
+
+set_target_properties(LaglessLumo PROPERTIES OUTPUT_NAME "LaglessLumo")

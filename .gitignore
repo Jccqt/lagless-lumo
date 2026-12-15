@@ -1,0 +1,15 @@
+# Build output
+build/
+out/
+cmake-build-*/
+CMakeUserPresets.json
+
+# Visual Studio / VS Code
+.vs/
+*.user
+*.suo
+.vscode/*
+!.vscode/extensions.json
+
+# Runtime files
+*.log

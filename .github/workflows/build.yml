@@ -1,0 +1,40 @@
+name: Build
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows (MSVC, x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -S . -B build -A x64
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item build/Release/LaglessLumo.exe dist/
+          Copy-Item README.md, LICENSE dist/
+          & dist/LaglessLumo.exe --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "LaglessLumo.exe --help exited with $LASTEXITCODE" }
+          Remove-Item dist/*.log -ErrorAction SilentlyContinue
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: LaglessLumo-windows-x64
+          path: dist/
+          if-no-files-found: error
