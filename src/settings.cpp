@@ -57,6 +57,7 @@ void LoadSettings(Options& o) {
     o.muted = ReadBool(L"Muted", o.muted);
     o.preset = ReadString(L"Preset", L"");
     o.saveFolder = ReadString(L"SaveFolder", L"");
+    o.recordWhenMinimized = ReadBool(L"RecordWhenMinimized", o.recordWhenMinimized);
 
     for (int i = 0; i < kHotkeyCount; ++i) {
         const auto action = static_cast<HotkeyAction>(i);
@@ -118,6 +119,7 @@ void SaveSettings(const Options& o) {
     ok = write(L"PresentJustInTime", flag(o.justInTime)) && ok;
     ok = write(L"Preset", o.preset) && ok;
     ok = write(L"SaveFolder", o.saveFolder) && ok;
+    ok = write(L"RecordWhenMinimized", flag(o.recordWhenMinimized)) && ok;
     for (int i = 0; i < kHotkeyCount; ++i) {
         const auto action = static_cast<HotkeyAction>(i);
         ok = write(HotkeyIniName(action), HotkeyText(o.keys[static_cast<size_t>(i)])) && ok;

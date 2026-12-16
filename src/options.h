@@ -41,6 +41,7 @@ struct Options {
 
     // Saving
     std::wstring saveFolder;       // where recordings and screenshots go, "" = next to the app
+    bool recordWhenMinimized = false;  // false: minimizing pauses the recording
 
     // Keyboard shortcuts, changeable in the settings.
     HotkeySet keys = DefaultHotkeys();

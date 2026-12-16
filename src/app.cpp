@@ -3,6 +3,8 @@
 #include <avrt.h>
 #include <dwmapi.h>
 #include <mfapi.h>
+#include <shlobj.h>
+#include <shobjidl.h>
 #include <windowsx.h>
 
 #include <algorithm>
@@ -52,6 +54,11 @@ enum : UINT {
     kCmdPresetNone = 7000,
     kCmdPreset = 7001,        // + preset position
     kCmdScreenshot = 8000,
+    kCmdRecord,
+    kCmdMinimizePause,
+    kCmdMinimizeKeep,
+    kCmdPickFolder,
+    kCmdDefaultFolder,
 };
 
 // Game presets: a quick way to pick vsync for a game. Fast games keep vsync
@@ -219,6 +226,7 @@ int App::Run() {
     }
 
     screenshot_.Start(hwnd_, kMsgSaved);
+    audio_.SetRecorder(&recorder_);
     if (!StartRenderThread()) {
         ShowError(L"Could not start the render thread.");
         return 1;
@@ -238,6 +246,8 @@ int App::Run() {
     KillTimer(hwnd_, kTimerTitle);
     KillTimer(hwnd_, kTimerCursor);
     KillTimer(hwnd_, kTimerToast);
+    if (recorder_.Recording()) Log(L"Closing while recording: finishing the file first.");
+    recorder_.Stop();  // a recording in progress is finished and saved
     StopRenderThread();
     screenshot_.Stop();
     SaveWindowPlacement();
@@ -502,6 +512,7 @@ void App::RenderLoop() {
     LONGLONG arrival = 0, taken = 0, uploaded = 0;
     Microsoft::WRL::ComPtr<IMFSample> retired;  // released at the end of each pass
     FrameFormat retiredFormat;
+    LONGLONG retiredArrival = 0;
 
     // With vsync on, a shown frame's stats wait here until Windows says when
     // it reached the screen, which is after the next screen refresh.
@@ -620,6 +631,7 @@ void App::RenderLoop() {
                 // sits between the copy and the present.
                 retired = std::move(frame.sample);
                 retiredFormat = frame.format;
+                retiredArrival = frame.arrivalQpc;
             }
         }
 
@@ -695,6 +707,10 @@ void App::RenderLoop() {
         }
         // A screenshot gets the frame just taken; the copy happens on its own thread.
         if (retired && screenshot_.Wanted()) screenshot_.Offer(retired.Get(), retiredFormat);
+        // So does the recorder, which never makes this thread wait.
+        if (retired && recorder_.Recording()) {
+            recorder_.PushVideo(retired.Get(), retiredFormat, retiredArrival);
+        }
         retired.Reset();
         // Changes made while video plays show with the next frame. Copying
         // them here keeps that work out of the way of the frame itself.
@@ -824,9 +840,33 @@ void App::BuildPanelRows() {
             break;
         }
         case kTabRecord: {
+            if (recorder_.Recording()) {
+                const int secs = static_cast<int>(recorder_.Seconds());
+                wchar_t label[64];
+                _snwprintf_s(label, _countof(label), _TRUNCATE, L"Stop recording (%d:%02d%s)",
+                             secs / 60, secs % 60, recorder_.Paused() ? L", paused" : L"");
+                add(Kind::Action, label, KeyText(HotkeyAction::Record), false, kCmdRecord);
+            } else {
+                add(Kind::Action, L"Start recording", KeyText(HotkeyAction::Record), false,
+                    kCmdRecord, videoFlowing_.load());
+            }
             add(Kind::Action, L"Take a screenshot", KeyText(HotkeyAction::Screenshot), false,
                 kCmdScreenshot, videoFlowing_.load());
-            add(Kind::Note, L"Screenshots are PNG files with the date and time in the name.");
+            add(Kind::Section, L"When the window is minimized");
+            add(Kind::Option, L"Pause the recording", L"", !options_.recordWhenMinimized,
+                kCmdMinimizePause);
+            add(Kind::Option, L"Keep recording", L"", options_.recordWhenMinimized,
+                kCmdMinimizeKeep);
+            add(Kind::Section, L"Save folder");
+            add(Kind::Note, RecordingFolderText());
+            add(Kind::Action, L"Change folder...", L"", false, kCmdPickFolder,
+                !recorder_.Recording());
+            if (!options_.saveFolder.empty()) {
+                add(Kind::Action, L"Use the default folder", L"", false, kCmdDefaultFolder,
+                    !recorder_.Recording());
+            }
+            add(Kind::Note, L"Videos are MP4 files and screenshots are PNG files,");
+            add(Kind::Note, L"named with the date and time.");
             break;
         }
         case kTabKeys: {
@@ -1248,6 +1288,18 @@ void App::HandleSettingsCommand(UINT command) {
         SetVsync(!renderer_.Vsync());
     } else if (command == kCmdScreenshot) {
         TakeScreenshot();
+    } else if (command == kCmdRecord) {
+        ToggleRecording();
+    } else if (command == kCmdMinimizePause || command == kCmdMinimizeKeep) {
+        options_.recordWhenMinimized = saved_.recordWhenMinimized = command == kCmdMinimizeKeep;
+        SaveSettings(saved_);
+    } else if (command == kCmdPickFolder) {
+        PickSaveFolder();
+    } else if (command == kCmdDefaultFolder) {
+        options_.saveFolder = saved_.saveFolder = L"";
+        SaveSettings(saved_);
+        Log(L"Save folder: the default, next to the app.");
+        ShowToast(L"Recordings and screenshots go next to the app again.");
     } else if (command == kCmdJustInTime) {
         options_.justInTime = saved_.justInTime = !options_.justInTime;
         justInTime_ = options_.justInTime;
@@ -1345,7 +1397,8 @@ void App::UpdateTitle() {
     if (!options_.showStats) {
         _snwprintf_s(title, _countof(title), _TRUNCATE, L"%s", kAppName);
     } else if (!captureRunning_) {
-        _snwprintf_s(title, _countof(title), _TRUNCATE, L"%s  |  no video  |  press Tab for settings", kAppName);
+        _snwprintf_s(title, _countof(title), _TRUNCATE, L"%s  |  no video  |  open the settings with the button or %s", kAppName,
+                     KeyText(HotkeyAction::Settings).c_str());
     } else if (!capture_.Connected()) {
         _snwprintf_s(title, _countof(title), _TRUNCATE,
                      L"%s  |  %s disconnected, reconnecting...", kAppName, videoName_.c_str());
@@ -1361,7 +1414,16 @@ void App::UpdateTitle() {
             renderer_.FullRange() ? L"full" : L"limited",
             !audio_.Running() ? L"  |  no audio" : (audio_.Muted() ? L"  |  muted" : L""));
     }
-    SetWindowTextW(hwnd_, title);
+    if (recorder_.Recording()) {
+        // A red dot and the time while recording, even with the stats off.
+        const int secs = static_cast<int>(recorder_.Seconds());
+        wchar_t rec[64];
+        _snwprintf_s(rec, _countof(rec), _TRUNCATE, L"\x25CF REC %d:%02d%s  |  ", secs / 60,
+                     secs % 60, recorder_.Paused() ? L" paused" : L"");
+        SetWindowTextW(hwnd_, (std::wstring(rec) + title).c_str());
+    } else {
+        SetWindowTextW(hwnd_, title);
+    }
 
     // Frames redraw the screen by themselves while video plays.
     videoFlowing_ = captureRunning_ && capture_.Connected() && captured > 0;
@@ -1510,8 +1572,103 @@ void App::RunHotkey(HotkeyAction action) {
         case HotkeyAction::ColorRange: SetFullRange(!renderer_.FullRange()); break;
         case HotkeyAction::Stats: SetShowStats(!options_.showStats); break;
         case HotkeyAction::Screenshot: TakeScreenshot(); break;
+        case HotkeyAction::Record: ToggleRecording(); break;
         default: break;
     }
+}
+
+// ---- Recording ------------------------------------------------------------
+
+void App::ToggleRecording() {
+    if (recorder_.Recording()) StopRecording();
+    else StartRecording();
+}
+
+void App::StartRecording() {
+    recorder_.Stop();  // tidies up after a recording that stopped by itself
+    if (!videoFlowing_.load()) {
+        ShowToast(L"There is no picture to record yet.");
+        return;
+    }
+    std::wstring note;
+    const std::wstring folder = SaveFolder(options_.saveFolder, L"Recordings", false, note);
+    if (folder.empty()) {
+        ShowToast(L"Could not find a folder to save recordings in.");
+        return;
+    }
+    const std::wstring path = TimestampedPath(folder, L".mp4");
+    if (!recorder_.Start(path, capture_.NativeFormat().Fps(), renderer_.FullRange(),
+                         audio_.Format(), hwnd_, kMsgSaved)) {
+        ShowToast(L"Could not start recording.");
+        return;
+    }
+    pausedByMinimize_ = false;
+    std::wstring text = L"Recording.";
+    const std::wstring key = KeyText(HotkeyAction::Record);
+    if (!key.empty()) text += L" Press " + key + L" to stop.";
+    if (!note.empty()) text += L" " + note;
+    ShowToast(text, note.empty() ? 3000 : 6000);
+    UpdateTitle();
+    RefreshPanel();
+}
+
+void App::StopRecording() {
+    if (!recorder_.Recording()) return;
+    ShowToast(L"Saving the recording...");
+    recorder_.Stop();  // finishes the file; a "saved" message follows
+    pausedByMinimize_ = false;
+    UpdateTitle();
+    RefreshPanel();
+}
+
+// Where recordings go, for the settings panel. Long paths are shortened.
+std::wstring App::RecordingFolderText() {
+    std::wstring folder =
+        options_.saveFolder.empty() ? ExeFolder() + L"\\Recordings" : options_.saveFolder;
+    constexpr size_t kMax = 46;
+    if (folder.size() > kMax) {
+        folder = folder.substr(0, 14) + L"..." + folder.substr(folder.size() - (kMax - 17));
+    }
+    return L"Saving to " + folder;
+}
+
+// Lets the user pick the folder for recordings and screenshots with the
+// usual Windows folder picker. A folder that can't be written to is refused.
+void App::PickSaveFolder() {
+    Microsoft::WRL::ComPtr<IFileOpenDialog> dialog;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(&dialog)))) {
+        ShowToast(L"Could not open the folder picker.");
+        return;
+    }
+    FILEOPENDIALOGOPTIONS flags = 0;
+    dialog->GetOptions(&flags);
+    dialog->SetOptions(flags | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+    dialog->SetTitle(L"Choose where to save recordings and screenshots");
+    Microsoft::WRL::ComPtr<IShellItem> start;
+    const std::wstring current =
+        options_.saveFolder.empty() ? ExeFolder() : options_.saveFolder;
+    if (SUCCEEDED(SHCreateItemFromParsingName(current.c_str(), nullptr, IID_PPV_ARGS(&start)))) {
+        dialog->SetFolder(start.Get());
+    }
+    if (FAILED(dialog->Show(hwnd_))) return;  // cancelled
+    Microsoft::WRL::ComPtr<IShellItem> item;
+    PWSTR picked = nullptr;
+    if (FAILED(dialog->GetResult(&item)) ||
+        FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &picked)) || !picked) {
+        ShowToast(L"That folder can't be used. Pick a folder on a drive.");
+        return;
+    }
+    std::wstring folder = picked;
+    CoTaskMemFree(picked);
+    if (!MakeWritableFolder(folder)) {
+        ShowToast(L"Lagless Lumo can't save files in that folder. Pick another one.", 5000);
+        return;
+    }
+    options_.saveFolder = saved_.saveFolder = folder;
+    SaveSettings(saved_);
+    Log(L"Save folder: %s", folder.c_str());
+    ShowToast(L"Recordings and screenshots now go to " + FileNameOf(folder) + L".");
 }
 
 // Saves the next frame as a PNG. The render thread only hands the frame
@@ -1551,7 +1708,18 @@ LRESULT CALLBACK App::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 LRESULT App::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_SIZE:
-            if (wp != SIZE_MINIMIZED) WakeRenderThread();
+            if (wp == SIZE_MINIMIZED) {
+                if (recorder_.Recording() && !options_.recordWhenMinimized && !recorder_.Paused()) {
+                    recorder_.Pause();  // resumes in the same file when the window comes back
+                    pausedByMinimize_ = true;
+                }
+            } else {
+                if (pausedByMinimize_) {
+                    recorder_.Resume();
+                    pausedByMinimize_ = false;
+                }
+                WakeRenderThread();
+            }
             return 0;
 
         case WM_TIMER:
@@ -1584,6 +1752,11 @@ LRESULT App::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         case kMsgSaved: {
             std::unique_ptr<std::wstring> text(reinterpret_cast<std::wstring*>(lp));
+            if (!recorder_.Recording()) {
+                recorder_.Stop();  // a recording that stopped by itself is tidied up
+                pausedByMinimize_ = false;
+                RefreshPanel();
+            }
             std::wstring message = text ? *text : std::wstring();
             if (!saveNote_.empty()) {
                 message += L" " + saveNote_;

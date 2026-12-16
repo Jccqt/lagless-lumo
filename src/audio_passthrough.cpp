@@ -28,6 +28,11 @@ struct CoTaskMemDeleter {
 
 AudioPassthrough::~AudioPassthrough() { Stop(); }
 
+RecordAudioFormat AudioPassthrough::Format() const {
+    std::lock_guard<std::mutex> lock(formatMutex_);
+    return format_;
+}
+
 bool AudioPassthrough::Start(const AudioDevice& input) {
     if (thread_) return true;
     input_ = input;
@@ -146,6 +151,31 @@ bool AudioPassthrough::RunSession() {
     Log(L"Audio: playing \"%s\" (%u Hz, %u channels) on the default output.",
         input_.name.c_str(), sampleRate, format->nChannels);
 
+    // For the recorder, which only reads each packet after it has been played.
+    RecordAudioFormat recordFormat;
+    recordFormat.present = true;
+    recordFormat.sampleRate = sampleRate;
+    recordFormat.channels = format->nChannels;
+    recordFormat.bitsPerSample = format->wBitsPerSample;
+    recordFormat.blockAlign = frameBytes;
+    recordFormat.isFloat = format->wFormatTag == WAVE_FORMAT_IEEE_FLOAT;
+    if (format->wFormatTag == WAVE_FORMAT_EXTENSIBLE && format->cbSize >= 22) {
+        const auto* ext = reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(format.get());
+        // The subformat's first part is the format tag (KSDATAFORMAT_SUBTYPE_IEEE_FLOAT).
+        recordFormat.isFloat = ext->SubFormat.Data1 == WAVE_FORMAT_IEEE_FLOAT;
+    }
+    {
+        std::lock_guard<std::mutex> lock(formatMutex_);
+        format_ = recordFormat;
+    }
+    struct FormatClear {
+        AudioPassthrough* self;
+        ~FormatClear() {
+            std::lock_guard<std::mutex> lock(self->formatMutex_);
+            self->format_ = RecordAudioFormat{};
+        }
+    } formatClear{this};
+
     renderClient->Start();
     captureClient->Start();
 
@@ -165,7 +195,8 @@ bool AudioPassthrough::RunSession() {
             BYTE* data = nullptr;
             UINT32 frames = 0;
             DWORD flags = 0;
-            hr = capture->GetBuffer(&data, &frames, &flags, nullptr, nullptr);
+            UINT64 qpcPosition = 0;
+            hr = capture->GetBuffer(&data, &frames, &flags, nullptr, &qpcPosition);
             if (FAILED(hr)) break;
 
             UINT32 padding = 0;
@@ -189,6 +220,10 @@ bool AudioPassthrough::RunSession() {
                         }
                     }
                 }
+            }
+            if (Recorder* recorder = recorder_.load(std::memory_order_relaxed)) {
+                recorder->PushAudio(data, frames, (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0,
+                                    qpcPosition, recordFormat);
             }
             capture->ReleaseBuffer(frames);
             hr = capture->GetNextPacketSize(&packetFrames);

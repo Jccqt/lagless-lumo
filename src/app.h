@@ -105,6 +105,11 @@ private:
     std::wstring KeyText(HotkeyAction action) const;  // "" if the action has no key
     void RunHotkey(HotkeyAction action);
     void TakeScreenshot();
+    void ToggleRecording();
+    void StartRecording();
+    void StopRecording();
+    void PickSaveFolder();
+    std::wstring RecordingFolderText();
 
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
@@ -116,6 +121,8 @@ private:
     bool lastRunCrashed_ = false;  // told on screen once the window shows
 
     Renderer renderer_;
+    Recorder recorder_;           // before capture_ and audio_, which hand it frames
+    bool pausedByMinimize_ = false;
     VideoCapture capture_;
     AudioPassthrough audio_;
     ScreenshotSaver screenshot_;

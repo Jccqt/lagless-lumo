@@ -43,6 +43,8 @@ add_executable(LaglessLumo WIN32
     src/overlay.h
     src/paths.cpp
     src/paths.h
+    src/recorder.cpp
+    src/recorder.h
     src/resource.h
     src/app.rc
     src/renderer.cpp
