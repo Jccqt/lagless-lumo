@@ -66,22 +66,23 @@ private:
     static DWORD WINAPI RenderThreadProc(void* param);
     void RenderLoop();
 
-    // Settings panel and control bar. These run on the window thread.
+    // Settings panel, settings button and toasts. These run on the window thread.
     void OpenPanel();
     void ClosePanel();
     void TogglePanel();
     void BuildPanelRows();
     void RefreshPanel();  // rebuilds the rows if the panel is open
+    void SelectTab(int tab);
     void OnPanelRowClick(size_t row);
     void HandleSettingsCommand(UINT command);
-    void ShowBar(UINT hideAfterMs);
-    void HideBar();
-    void StartFade();
+    void AssignHotkey(int action, const Hotkey& key);
+    void OnKeyCapture(UINT vk);
+    void UpdateSystemMenu();
+    void ShowToast(const std::wstring& text, UINT ms = 3000);
     void OnMouseMove(int x, int y);
     void OnMouseLeave();
-    bool OnClick(int x, int y);  // true if the click hit the bar or the panel
+    bool OnClick(int x, int y);  // true if the click hit the button or the panel
     void OnMouseWheel(int delta);
-    void SyncBarState();
     void SetVideoMessage(const std::wstring& title, const std::wstring& body);
     void RefreshVideoMessage();
     void WatchCapture();
@@ -133,8 +134,10 @@ private:
     UINT expanded_ = 0;           // which list in the panel is open (0 = none)
     POINT lastMouse_ = {-1, -1};
     bool trackingMouse_ = false;  // asked Windows for WM_MOUSELEAVE
-    bool lastClickUsed_ = false;  // the last click hit the bar or the panel
-    LONGLONG fadeUntil_ = 0;
+    bool lastClickUsed_ = false;  // the last click hit the button or the panel
+    bool panelJustOpened_ = false;  // the last click opened the panel with the button
+    bool cursorHidden_ = false;   // fullscreen: the pointer is hidden until the mouse moves
+    int capturingKey_ = -1;       // the hotkey row waiting for a new key, or -1
     std::atomic<bool> videoFlowing_{false};  // frames arrive, so each one redraws
     LONGLONG captureStartQpc_ = 0;
     LONGLONG lastReopenQpc_ = 0;  // when WatchCapture last opened the card again

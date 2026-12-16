@@ -4,6 +4,7 @@
 #include <mfapi.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 
@@ -208,6 +209,9 @@ bool Renderer::Init(HWND hwnd) {
 
 void Renderer::Shutdown() {
     ReleaseOverlay();
+    buttonSrv_.Reset();
+    buttonTex_.Reset();
+    blendPremultiplied_.Reset();
     if (context_) context_->ClearState();
     if (waitable_) {
         CloseHandle(waitable_);
@@ -531,7 +535,7 @@ void Renderer::ResetPipelineState() {
     context_->GSSetShader(nullptr, nullptr, 0);
 }
 
-bool Renderer::Present(const OverlayState* overlay, float barOpacity) {
+bool Renderer::Present(const OverlayState* overlay) {
     if (!swapChain_ || !backBufferRtv_) return false;
     ResetPipelineState();
 
@@ -585,8 +589,17 @@ bool Renderer::Present(const OverlayState* overlay, float barOpacity) {
         context_->ClearRenderTargetView(rtv, black);
     }
 
-    if (overlay && (barOpacity > 0.0f || overlay->panelOpen || !overlay->messageTitle.empty())) {
-        DrawOverlay(*overlay, barOpacity);
+    if (overlay && (overlay->ShowsButton() || overlay->NeedsDrawing())) {
+        const float scale = WindowScale(hwnd_);
+        if (overlay->ShowsButton()) {
+            const OverlayLayout layout =
+                LayoutOverlay(static_cast<float>(backWidth_), static_cast<float>(backHeight_),
+                              scale, 0, {}, 0.0f);
+            if (EnsureButtonTexture(scale, overlay->hoverButton)) {
+                DrawSettingsButton(layout, overlay->hoverButton);
+            }
+        }
+        if (overlay->NeedsDrawing()) DrawOverlay(*overlay);
     }
 
     const bool vsync = vsync_.load();
@@ -651,10 +664,6 @@ constexpr UINT32 kDanger = 0xFF7A7A;
 
 // Icons from the Segoe MDL2 Assets font, which Windows 10 and 11 include.
 constexpr wchar_t kIconSettings[] = L"";
-constexpr wchar_t kIconFullscreen[] = L"";
-constexpr wchar_t kIconWindowed[] = L"";
-constexpr wchar_t kIconVolume[] = L"";
-constexpr wchar_t kIconMute[] = L"";
 constexpr wchar_t kIconClose[] = L"";
 constexpr wchar_t kIconCheck[] = L"";
 constexpr wchar_t kIconChevronRight[] = L"";
@@ -764,7 +773,9 @@ bool Renderer::CreateTextFormats(float scale) {
         make(text_.section, ui, 11.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, false) &&
         make(text_.note, ui, 12.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, false) &&
         make(text_.title, ui, 20.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, false) &&
-        make(text_.status, ui, 13.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, false) &&
+        make(text_.toast, ui, 14.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, false) &&
+        make(text_.tab, ui, 13.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, false) &&
+        make(text_.key, ui, 12.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, false) &&
         make(text_.icon, icons, 16.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, false) &&
         make(text_.bigIcon, icons, 32.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, false) &&
         make(text_.msgTitle, ui, 20.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, false) &&
@@ -789,21 +800,18 @@ void Renderer::Text(const std::wstring& text, IDWriteTextFormat* format, const R
                           Brush(rgb, alpha), D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
-void Renderer::DrawOverlay(const OverlayState& overlay, float barOpacity) {
+void Renderer::DrawOverlay(const OverlayState& overlay) {
     const float scale = WindowScale(hwnd_);
     if (!EnsureOverlayResources(scale)) return;
     const OverlayLayout layout =
         LayoutOverlay(static_cast<float>(backWidth_), static_cast<float>(backHeight_), scale,
-                      overlay.rows, overlay.scroll);
+                      overlay.tabs.size(), overlay.rows, overlay.scroll);
 
     d2dContext_->BeginDraw();
     d2dContext_->SetTransform(D2D1::Matrix3x2F::Identity());
     if (!overlay.messageTitle.empty()) DrawMessage(overlay, scale);
-    if (overlay.panelOpen) {
-        DrawPanel(layout, overlay);
-    } else if (barOpacity > 0.0f) {
-        DrawBar(layout, overlay, barOpacity);
-    }
+    if (overlay.panelOpen) DrawPanel(layout, overlay);
+    if (!overlay.toast.empty()) DrawToast(overlay, scale);
     const HRESULT hr = d2dContext_->EndDraw();
     if (hr == static_cast<HRESULT>(D2DERR_RECREATE_TARGET)) {
         ReleaseOverlay();  // made again on the next draw
@@ -812,33 +820,133 @@ void Renderer::DrawOverlay(const OverlayState& overlay, float barOpacity) {
     }
 }
 
-void Renderer::DrawBar(const OverlayLayout& l, const OverlayState& o, float opacity) {
-    const float s = l.scale;
-    const float radius = l.bar.Height() / 2;
-    const D2D1_ROUNDED_RECT pill = D2D1::RoundedRect(ToD2D(l.bar), radius, radius);
-    d2dContext_->FillRoundedRectangle(pill, Brush(kSurface, 0.88f * opacity));
-    d2dContext_->DrawRoundedRectangle(pill, Brush(0xFFFFFF, 0.10f * opacity), 1.0f * s);
+// Draws the settings button into its own small texture, only when its size
+// or hover look changes. Every frame then just blends that texture over the
+// video, which is far cheaper than drawing it with Direct2D each time.
+bool Renderer::EnsureButtonTexture(float scale, bool hover) {
+    const UINT size = SettingsButtonSize(scale);
+    if (buttonReady_ && buttonTex_ && size == buttonSize_ && hover == buttonHover_) return true;
+    if (size == 0 || !EnsureOverlayResources(scale)) return false;
+    buttonReady_ = false;
 
-    Text(o.status.empty() ? std::wstring(L"Lagless Lumo") : o.status, text_.status.Get(),
-         l.barStatus, kText, 0.85f * opacity);
-
-    for (int i = 0; i < kBarButtonCount; ++i) {
-        const RectF& b = l.barButtons[i];
-        const wchar_t* icon = kIconSettings;
-        float alpha = 1.0f;
-        if (i == kBarFullscreen) icon = o.fullscreen ? kIconWindowed : kIconFullscreen;
-        if (i == kBarMute) {
-            icon = (o.muted || !o.soundAvailable) ? kIconMute : kIconVolume;
-            if (!o.soundAvailable) alpha = 0.4f;
+    if (!buttonTex_ || size != buttonSize_) {
+        buttonTex_.Reset();
+        buttonSrv_.Reset();
+        D3D11_TEXTURE2D_DESC d = {};
+        d.Width = size;
+        d.Height = size;
+        d.MipLevels = 1;
+        d.ArraySize = 1;
+        d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        d.SampleDesc.Count = 1;
+        d.Usage = D3D11_USAGE_DEFAULT;
+        d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(device_->CreateTexture2D(&d, nullptr, &buttonTex_)) ||
+            FAILED(device_->CreateShaderResourceView(buttonTex_.Get(), nullptr, &buttonSrv_))) {
+            buttonTex_.Reset();
+            buttonSrv_.Reset();
+            return false;
         }
-        if (o.hoverButton == i && alpha == 1.0f) {
-            const float r = b.Width() / 2;
-            d2dContext_->FillEllipse(
-                D2D1::Ellipse(D2D1::Point2F(b.left + r, b.top + r), r, r),
-                Brush(0xFFFFFF, 0.12f * opacity));
-        }
-        Text(icon, text_.icon.Get(), b, kText, alpha * opacity);
+        buttonSize_ = size;
     }
+    if (!blendPremultiplied_) {
+        D3D11_BLEND_DESC b = {};
+        b.RenderTarget[0].BlendEnable = TRUE;
+        b.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
+        b.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+        b.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+        b.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+        b.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+        b.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        b.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        if (FAILED(device_->CreateBlendState(&b, &blendPremultiplied_))) return false;
+    }
+
+    ComPtr<IDXGISurface> surface;
+    ComPtr<ID2D1Bitmap1> target;
+    const D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
+    if (FAILED(buttonTex_.As(&surface)) ||
+        FAILED(d2dContext_->CreateBitmapFromDxgiSurface(surface.Get(), &props, &target))) {
+        return false;
+    }
+    const float s = scale;
+    const float half = static_cast<float>(size) / 2.0f;
+    d2dContext_->SetTarget(target.Get());
+    d2dContext_->BeginDraw();
+    d2dContext_->SetTransform(D2D1::Matrix3x2F::Identity());
+    d2dContext_->Clear(D2D1::ColorF(0, 0, 0, 0));
+    const D2D1_ELLIPSE circle =
+        D2D1::Ellipse(D2D1::Point2F(half, half), half - 1.0f * s, half - 1.0f * s);
+    d2dContext_->FillEllipse(circle, Brush(kSurface, hover ? 0.92f : 0.62f));
+    d2dContext_->DrawEllipse(circle, Brush(0xFFFFFF, hover ? 0.22f : 0.12f), 1.0f * s);
+    Text(kIconSettings, text_.icon.Get(),
+         {0.0f, 0.0f, static_cast<float>(size), static_cast<float>(size)}, kText,
+         hover ? 1.0f : 0.85f);
+    const HRESULT hr = d2dContext_->EndDraw();
+    d2dContext_->SetTarget(d2dTarget_.Get());
+    if (FAILED(hr)) return false;
+    buttonHover_ = hover;
+    buttonReady_ = true;
+    return true;
+}
+
+void Renderer::DrawSettingsButton(const OverlayLayout& l, bool /*hover*/) {
+    if (!buttonSrv_ || !blendPremultiplied_) return;
+    D3D11_VIEWPORT vp = {};
+    vp.TopLeftX = l.settingsButton.left;
+    vp.TopLeftY = l.settingsButton.top;
+    vp.Width = static_cast<float>(buttonSize_);
+    vp.Height = static_cast<float>(buttonSize_);
+    vp.MaxDepth = 1.0f;
+    if (vp.TopLeftX < 0.0f || vp.TopLeftX + vp.Width > static_cast<float>(backWidth_) ||
+        vp.TopLeftY + vp.Height > static_cast<float>(backHeight_)) {
+        return;  // the window is too small for it
+    }
+    ID3D11RenderTargetView* rtv = backBufferRtv_.Get();
+    context_->OMSetRenderTargets(1, &rtv, nullptr);
+    context_->OMSetBlendState(blendPremultiplied_.Get(), nullptr, 0xFFFFFFFF);
+    context_->RSSetViewports(1, &vp);
+    context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context_->IASetInputLayout(nullptr);
+    context_->VSSetShader(fullscreenVs_.Get(), nullptr, 0);
+    ID3D11SamplerState* sampler = linearSampler_.Get();
+    context_->PSSetSamplers(0, 1, &sampler);
+    context_->PSSetShader(copyPs_.Get(), nullptr, 0);
+    ID3D11ShaderResourceView* srv = buttonSrv_.Get();
+    context_->PSSetShaderResources(0, 1, &srv);
+    context_->Draw(3, 0);
+    ID3D11ShaderResourceView* none = nullptr;
+    context_->PSSetShaderResources(0, 1, &none);
+    context_->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+}
+
+void Renderer::DrawToast(const OverlayState& o, float scale) {
+    const float s = scale;
+    const float winW = static_cast<float>(backWidth_);
+    const float winH = static_cast<float>(backHeight_);
+    const float maxW = std::min(640.0f * s, winW - 32.0f * s);
+    if (maxW <= 0.0f) return;
+    float textW = maxW - 40.0f * s;
+    ComPtr<IDWriteTextLayout> layout;
+    if (SUCCEEDED(dwrite_->CreateTextLayout(o.toast.c_str(), static_cast<UINT32>(o.toast.size()),
+                                            text_.toast.Get(), textW, 40.0f * s, &layout))) {
+        DWRITE_TEXT_METRICS m = {};
+        if (SUCCEEDED(layout->GetMetrics(&m))) textW = std::min(textW, m.widthIncludingTrailingWhitespace + 2.0f * s);
+    }
+    const float h = 40.0f * s;
+    const float w = textW + 40.0f * s;
+    RectF pill;
+    pill.left = std::round((winW - w) / 2);
+    pill.right = pill.left + w;
+    pill.bottom = winH - 28.0f * s;
+    pill.top = pill.bottom - h;
+    const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(ToD2D(pill), h / 2, h / 2);
+    d2dContext_->FillRoundedRectangle(rr, Brush(kSurface, 0.92f));
+    d2dContext_->DrawRoundedRectangle(rr, Brush(0xFFFFFF, 0.10f), 1.0f * s);
+    Text(o.toast, text_.toast.Get(), {pill.left + 20.0f * s, pill.top, pill.right - 20.0f * s, pill.bottom},
+         kText, 1.0f);
 }
 
 void Renderer::DrawPanel(const OverlayLayout& l, const OverlayState& o) {
@@ -856,6 +964,33 @@ void Renderer::DrawPanel(const OverlayLayout& l, const OverlayState& o) {
                                  Brush(0xFFFFFF, 0.10f));
     }
     Text(kIconClose, text_.icon.Get(), l.panelClose, kText, 0.9f);
+
+    // Tabs: the open one is bright with an amber line under it.
+    for (size_t i = 0; i < o.tabs.size() && i < l.tabs.size(); ++i) {
+        const RectF& t = l.tabs[i];
+        const bool open = static_cast<int>(i) == o.tab;
+        if (!open && static_cast<int>(i) == o.hoverTab) {
+            d2dContext_->FillRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(t.left + 2.0f * s, t.top + 4.0f * s,
+                                              t.right - 2.0f * s, t.bottom - 4.0f * s),
+                                  8.0f * s, 8.0f * s),
+                Brush(0xFFFFFF, 0.07f));
+        }
+        Text(o.tabs[i], text_.tab.Get(), t, open ? kText : kTextDim, 1.0f);
+        if (open) {
+            d2dContext_->FillRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(t.left + 10.0f * s, t.bottom - 3.0f * s,
+                                              t.right - 10.0f * s, t.bottom - 1.0f * s),
+                                  1.0f * s, 1.0f * s),
+                Brush(kAccent, 1.0f));
+        }
+    }
+    if (!l.tabs.empty()) {
+        const float y = l.tabs.front().bottom + 0.5f;
+        d2dContext_->DrawLine(D2D1::Point2F(l.panel.left + 14.0f * s, y),
+                              D2D1::Point2F(l.panel.right - 14.0f * s, y), Brush(0xFFFFFF, 0.08f),
+                              1.0f);
+    }
 
     d2dContext_->PushAxisAlignedClip(ToD2D(l.panelContent), D2D1_ANTIALIAS_MODE_ALIASED);
     for (size_t i = 0; i < o.rows.size() && i < l.rows.size(); ++i) {
@@ -916,8 +1051,27 @@ void Renderer::DrawPanel(const OverlayLayout& l, const OverlayState& o) {
                 break;
             }
             case PanelRow::Kind::Action:
+                Text(row.value, text_.value.Get(), inner, kTextDim, dim);
+                Text(row.label, text_.label.Get(), {inner.left, r.top, inner.right - 70.0f * s, r.bottom},
+                     kAccent, dim);
+                break;
+            case PanelRow::Kind::Danger:
                 Text(row.label, text_.label.Get(), inner, kDanger, dim);
                 break;
+            case PanelRow::Kind::Key: {
+                // The key in a small rounded box; amber while waiting for a new key.
+                const float w = (row.on ? 120.0f : 86.0f) * s, h = 26.0f * s;
+                const RectF chip = {inner.right - w, r.top + (r.Height() - h) / 2, inner.right,
+                                    r.top + (r.Height() + h) / 2};
+                const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(ToD2D(chip), 6.0f * s, 6.0f * s);
+                d2dContext_->FillRoundedRectangle(rr, Brush(row.on ? kAccent : 0xFFFFFF,
+                                                            row.on ? 1.0f : 0.08f));
+                Text(row.on ? std::wstring(L"Press a key...") : row.value, text_.key.Get(), chip,
+                     row.on ? kSurface : kText, dim);
+                Text(row.label, text_.label.Get(), {inner.left, r.top, chip.left - 10.0f * s, r.bottom},
+                     kText, dim);
+                break;
+            }
             case PanelRow::Kind::Note:
                 Text(row.label, text_.note.Get(), inner, kTextDim, 1.0f);
                 break;
