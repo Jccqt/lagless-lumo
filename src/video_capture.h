@@ -66,6 +66,12 @@ public:
     bool Start();
     void Stop();
 
+    // Closes and opens the device again without stopping, to wake a card
+    // that is connected but has stopped sending frames.
+    void Reopen();
+    // When the last frame arrived (QueryPerformanceCounter), 0 if none yet.
+    LONGLONG LastFrameQpc() const { return lastFrameQpc_.load(); }
+
     // Auto-reset event, set whenever a new frame is ready.
     HANDLE FrameEvent() const { return frameEvent_; }
 
@@ -81,9 +87,13 @@ public:
     uint64_t FramesReplaced() const { return framesReplaced_.load(); }
 
 private:
+    struct ThreadStart {
+        VideoCapture* self;
+        uint32_t run;
+    };
     static DWORD WINAPI ThreadProc(void* param);
-    void Run();
-    bool OpenReader();
+    void Run(uint32_t run);
+    bool OpenReader(uint32_t run = 0);  // run 0: called from Open, not the thread
     void CloseReader();
     bool ConfigureFormat();
     bool ReadOutputFormat();
@@ -102,6 +112,8 @@ private:
     HANDLE frameEvent_ = nullptr;
     std::atomic<bool> running_{false};
     std::atomic<bool> connected_{false};
+    std::atomic<uint32_t> run_{0};  // which run the capture thread belongs to
+    std::atomic<LONGLONG> lastFrameQpc_{0};
 
     std::mutex mutex_;
     CapturedFrame latest_;

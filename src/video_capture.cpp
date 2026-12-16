@@ -129,18 +129,22 @@ std::vector<VideoFormat> ListVideoFormats(const VideoDevice& device) {
     return formats;
 }
 
-VideoCapture::~VideoCapture() { Stop(); }
+VideoCapture::~VideoCapture() {
+    Stop();
+    if (frameEvent_) CloseHandle(frameEvent_);
+}
 
 bool VideoCapture::Open(const VideoDevice& device, const Options& options) {
     device_ = device;
     options_ = options;
     if (!frameEvent_) frameEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    lastFrameQpc_ = 0;
     if (!OpenReader()) return false;
     connected_ = true;
     return true;
 }
 
-bool VideoCapture::OpenReader() {
+bool VideoCapture::OpenReader(uint32_t run) {
     ComPtr<IMFMediaSource> source;
     HRESULT hr = CreateSource(device_, &source);
     if (FAILED(hr)) {
@@ -157,6 +161,10 @@ bool VideoCapture::OpenReader() {
     }
     {
         std::lock_guard<std::mutex> lock(readerMutex_);
+        if (run != 0 && run_.load() != run) {  // stopped meanwhile: not this run's device
+            source->Shutdown();
+            return false;
+        }
         source_ = source;
         reader_ = reader;
     }
@@ -324,21 +332,35 @@ bool VideoCapture::ReadOutputFormat() {
 
 bool VideoCapture::Start() {
     if (thread_) return true;
+    // Each run has its own number. A thread from an earlier run that is
+    // still winding down sees that its number is old and leaves the reader
+    // and the frames alone.
+    const uint32_t run = run_.fetch_add(1) + 1;
     running_ = true;
-    thread_ = CreateThread(nullptr, 0, &VideoCapture::ThreadProc, this, 0, nullptr);
-    return thread_ != nullptr;
+    ResetEvent(frameEvent_);
+    auto* start = new ThreadStart{this, run};
+    thread_ = CreateThread(nullptr, 0, &VideoCapture::ThreadProc, start, 0, nullptr);
+    if (!thread_) {
+        delete start;
+        running_ = false;
+        return false;
+    }
+    return true;
 }
 
 void VideoCapture::Stop() {
     if (thread_) {
         running_ = false;
+        run_.fetch_add(1);  // the running thread's number is now old
         {
             // Unblocks a ReadSample call that is waiting for a frame.
             std::lock_guard<std::mutex> lock(readerMutex_);
             if (source_) source_->Shutdown();
         }
-        if (WaitForSingleObject(thread_, 3000) == WAIT_TIMEOUT) {
-            Log(L"The capture thread did not stop in time.");
+        if (WaitForSingleObject(thread_, 5000) == WAIT_TIMEOUT) {
+            // It holds its own reference to the reader and exits as soon as
+            // the device lets go, without touching the next run's state.
+            Log(L"The capture thread did not stop in time; it will exit by itself.");
         }
         CloseHandle(thread_);
         thread_ = nullptr;
@@ -347,14 +369,22 @@ void VideoCapture::Stop() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         latest_ = CapturedFrame{};
+        hasNew_ = false;
     }
-    if (frameEvent_) {
-        CloseHandle(frameEvent_);
-        frameEvent_ = nullptr;
-    }
+    // The frame event stays open for the next run: an old thread may still
+    // set it, and it must never point at a closed handle.
+}
+
+void VideoCapture::Reopen() {
+    // Shutting the source down makes the waiting ReadSample fail, and the
+    // capture thread then opens the device again, as after an unplug.
+    std::lock_guard<std::mutex> lock(readerMutex_);
+    if (source_) source_->Shutdown();
 }
 
 DWORD WINAPI VideoCapture::ThreadProc(void* param) {
+    const ThreadStart start = *static_cast<ThreadStart*>(param);
+    delete static_cast<ThreadStart*>(param);
     HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     // Capture is time-critical: let the Windows multimedia scheduler run
     // this thread ahead of normal work, or at least raise its priority.
@@ -362,14 +392,15 @@ DWORD WINAPI VideoCapture::ThreadProc(void* param) {
     HANDLE task = AvSetMmThreadCharacteristicsW(L"Capture", &taskIndex);
     if (task) AvSetMmThreadPriority(task, AVRT_PRIORITY_HIGH);
     else SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
-    static_cast<VideoCapture*>(param)->Run();
+    start.self->Run(start.run);
     if (task) AvRevertMmThreadCharacteristics(task);
     if (SUCCEEDED(hr)) CoUninitialize();
     return 0;
 }
 
-void VideoCapture::Run() {
-    while (running_) {
+void VideoCapture::Run(uint32_t run) {
+    auto current = [&] { return running_.load() && run_.load() == run; };
+    while (current()) {
         ComPtr<IMFSourceReader> reader;
         {
             std::lock_guard<std::mutex> lock(readerMutex_);
@@ -379,8 +410,8 @@ void VideoCapture::Run() {
         if (!reader) {
             // The device was unplugged or failed. Try again every second.
             Sleep(1000);
-            if (!running_) break;
-            if (OpenReader()) {
+            if (!current()) break;
+            if (OpenReader(run)) {
                 Log(L"Video device reconnected.");
                 connected_ = true;
             }
@@ -395,16 +426,18 @@ void VideoCapture::Run() {
             reader->ReadSample(kVideoStream, 0, &streamIndex, &flags, &timestamp, &sample);
         LARGE_INTEGER now;
         QueryPerformanceCounter(&now);
-        if (!running_) break;
+        if (!current()) break;
 
         if (FAILED(hr) || (flags & (MF_SOURCE_READERF_ERROR | MF_SOURCE_READERF_ENDOFSTREAM))) {
             Log(L"Video device stopped sending frames: %s",
                 FAILED(hr) ? HrToString(hr).c_str() : L"end of stream");
+            if (!current()) break;
             connected_ = false;
             CloseReader();
             continue;
         }
         if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) {
+            if (!current()) break;
             ReadOutputFormat();
         }
         if (!sample) continue;  // a gap in the stream
@@ -416,6 +449,7 @@ void VideoCapture::Run() {
         ComPtr<IMFSample> replaced;
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            if (run_.load() != run) break;  // stopped while reading
             if (hasNew_) framesReplaced_++;  // the screen never showed the previous one
             replaced = std::move(latest_.sample);
             latest_.sample = std::move(sample);
@@ -423,6 +457,7 @@ void VideoCapture::Run() {
             latest_.arrivalQpc = now.QuadPart;
             hasNew_ = true;
         }
+        lastFrameQpc_ = now.QuadPart;
         SetEvent(frameEvent_);
         replaced.Reset();
     }

@@ -38,6 +38,11 @@ enum : UINT {
 };
 
 enum : UINT_PTR { kTimerTitle = 1, kTimerHideBar = 2, kTimerFade = 3 };
+// Posted to the window thread. A device or format change restarts capture
+// from here, never from inside a click, so a second click during the
+// restart can not start another restart in the middle of the first.
+constexpr UINT kMsgGpuLost = WM_APP + 1;
+constexpr UINT kMsgRestart = WM_APP + 2;
 constexpr UINT kSysCmdSettings = 0x1000;  // "Settings" in the window's system menu
 constexpr UINT kBarShowMs = 2500;         // the bar hides this long after the mouse stops
 
@@ -328,13 +333,23 @@ void App::StopDevices() {
 // Reopens the capture card with the current options, for example after a
 // different device or format was picked in the settings menu.
 void App::RestartDevices() {
+    if (restarting_) return;
+    restarting_ = true;
     StopRenderThread();
     const bool muted = audio_.Muted();
     StopDevices();
     StartDevices();  // shows its own error; the window stays open either way
     audio_.SetMuted(muted);
     StartRenderThread();
+    restarting_ = false;
     UpdateTitle();
+    RefreshPanel();
+}
+
+void App::RequestRestart() {
+    if (restartPosted_) return;
+    restartPosted_ = true;
+    PostMessageW(hwnd_, kMsgRestart, 0, 0);
 }
 
 bool App::StartRenderThread() {
@@ -345,18 +360,30 @@ bool App::StartRenderThread() {
 }
 
 void App::StopRenderThread() {
-    if (!renderThread_) return;
+    // A local copy: nothing that runs while waiting may swap the handle out.
+    const HANDLE thread = renderThread_;
+    if (!thread) return;
     SetEvent(stopEvent_);
     // Keep handling window messages while waiting: Windows may need this
-    // thread to answer the render thread's swap chain calls.
+    // thread to answer the render thread's swap chain calls. Clicks and keys
+    // that arrive meanwhile are dropped, so none of them can start work
+    // that needs the render thread (such as a second restart).
     for (;;) {
-        DWORD r = MsgWaitForMultipleObjects(1, &renderThread_, FALSE, 5000, QS_ALLINPUT);
+        DWORD r = MsgWaitForMultipleObjects(1, &thread, FALSE, 5000, QS_ALLINPUT);
         if (r == WAIT_OBJECT_0) break;
         if (r == WAIT_OBJECT_0 + 1) {
             MSG msg;
             while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
                 if (msg.message == WM_QUIT) {
                     quitPosted_ = true;
+                    continue;
+                }
+                const bool input = (msg.message >= WM_KEYFIRST && msg.message <= WM_KEYLAST) ||
+                                   (msg.message >= WM_MOUSEFIRST && msg.message <= WM_MOUSELAST);
+                if (input) continue;
+                if (msg.message == kMsgRestart) {  // handled once this wait is over
+                    restartPosted_ = false;
+                    RequestRestart();
                     continue;
                 }
                 TranslateMessage(&msg);
@@ -367,7 +394,7 @@ void App::StopRenderThread() {
         Log(L"The render thread did not stop in time.");
         break;
     }
-    CloseHandle(renderThread_);
+    CloseHandle(thread);
     renderThread_ = nullptr;
 }
 
@@ -510,7 +537,7 @@ void App::RenderLoop() {
             const float barOpacity =
                 BarOpacity(overlay, start.QuadPart, qpcFrequency_.QuadPart);
             if (!renderer_.Present(&overlay, barOpacity)) {
-                PostMessageW(hwnd_, WM_APP + 1, 0, 0);  // tell the window thread
+                PostMessageW(hwnd_, kMsgGpuLost, 0, 0);  // tell the window thread
                 break;
             }
             QueryPerformanceCounter(&end);
@@ -894,7 +921,7 @@ void App::HandleSettingsCommand(UINT command) {
         saved_.deviceFromSettings = true;
         SaveSettings(saved_);
         Log(L"Settings: video device \"%s\".", d.name.c_str());
-        RestartDevices();
+        RequestRestart();
     } else if (command == kCmdFormatAuto) {
         for (Options* o : {&options_, &saved_}) {
             o->format = PixelFormat::Auto;
@@ -904,7 +931,7 @@ void App::HandleSettingsCommand(UINT command) {
         }
         SaveSettings(saved_);
         Log(L"Settings: automatic capture format.");
-        RestartDevices();
+        RequestRestart();
     } else if (command >= kCmdFormat && command < kCmdFormat + menuFormats_.size()) {
         const VideoFormat& f = menuFormats_[command - kCmdFormat];
         for (Options* o : {&options_, &saved_}) {
@@ -915,7 +942,7 @@ void App::HandleSettingsCommand(UINT command) {
         }
         SaveSettings(saved_);
         Log(L"Settings: capture format %s.", f.Describe().c_str());
-        RestartDevices();
+        RequestRestart();
     } else if (command == kCmdSound) {
         options_.audio = saved_.audio = !options_.audio;
         SaveSettings(saved_);
@@ -958,7 +985,7 @@ void App::HandleSettingsCommand(UINT command) {
         renderer_.SetVsync(options_.vsync);
         renderer_.SetFullRange(options_.fullRange);
         Log(L"Settings reset to defaults.");
-        RestartDevices();
+        RequestRestart();
     }
 }
 
@@ -1150,7 +1177,12 @@ LRESULT App::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
 
-        case WM_APP + 1:  // the render thread stopped because the GPU failed
+        case kMsgRestart:
+            restartPosted_ = false;
+            RestartDevices();
+            return 0;
+
+        case kMsgGpuLost:  // the render thread stopped because the GPU failed
             ShowError(L"The graphics device stopped working.");
             PostQuitMessage(1);
             return 0;

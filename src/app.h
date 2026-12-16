@@ -59,6 +59,7 @@ private:
     void StartAudio();
     void StopDevices();
     void RestartDevices();
+    void RequestRestart();  // restarts capture soon, from the message loop
     bool StartRenderThread();
     void StopRenderThread();
     void WakeRenderThread();
@@ -110,6 +111,8 @@ private:
     std::wstring videoName_;
     VideoDevice video_;
     bool captureRunning_ = false;
+    bool restarting_ = false;     // RestartDevices is running
+    bool restartPosted_ = false;  // a restart message is waiting
 
     // What the settings panel listed when it was last opened.
     std::vector<VideoDevice> menuVideoDevices_;
