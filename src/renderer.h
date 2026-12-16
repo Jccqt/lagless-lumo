@@ -38,6 +38,13 @@ public:
     // overlay is drawn with Direct2D only while something of it shows.
     bool Present(const OverlayState* overlay = nullptr, float barOpacity = 0.0f);
 
+    // With vsync on, when the last presented frame reached the screen.
+    // Shown: qpc holds the time. NotYet: ask again later. Unknown: Windows
+    // can't tell (for example in some windowed setups).
+    enum class ShownResult { Shown, NotYet, Unknown };
+    UINT LastPresentId() const { return lastPresentId_; }
+    ShownResult WhenShown(UINT presentId, LONGLONG& qpc);
+
     void SetVsync(bool on) { vsync_ = on; }
     bool Vsync() const { return vsync_.load(); }
     bool TearingSupported() const { return tearingSupported_; }
@@ -135,6 +142,9 @@ private:
     bool overlayFailed_ = false;   // Direct2D could not start; the video still works
 
     std::atomic<bool> vsync_{false};
+    UINT lastPresentId_ = 0;        // set after a vsync present
+    UINT lastSyncRefresh_ = 0;      // a previous screen refresh count and its time,
+    LONGLONG lastSyncQpc_ = 0;      // to work out the refresh period
     bool tearingSupported_ = false;
     std::atomic<bool> fullRange_{false};
 };

@@ -75,7 +75,7 @@ Options given here override them for this run only.
   --audio <name>          Audio input to play, by part of its name. Default: the card's own audio.
   --no-audio              Do not play audio.
   --fullscreen            Start in fullscreen.
-  --vsync                 Start with vsync on (smoother, about one frame more latency).
+  --vsync                 Start with vsync on (no tearing, up to one screen refresh more delay).
   --full-range            Treat the video as full-range (PC levels) instead of limited (TV levels).
   --help                  Show this help.
 

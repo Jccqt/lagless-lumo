@@ -597,7 +597,44 @@ bool Renderer::Present(const OverlayState* overlay, float barOpacity) {
         Log(L"The GPU device was lost: %s", HrToString(device_->GetDeviceRemovedReason()).c_str());
         return false;
     }
+    // Only vsync needs this: it lets the stats show how long the frame
+    // waited for the screen. With vsync off the frame shows at once.
+    if (vsync && FAILED(swapChain_->GetLastPresentCount(&lastPresentId_))) lastPresentId_ = 0;
     return true;
+}
+
+Renderer::ShownResult Renderer::WhenShown(UINT presentId, LONGLONG& qpc) {
+    if (!swapChain_ || presentId == 0) return ShownResult::Unknown;
+    DXGI_FRAME_STATISTICS s = {};
+    const HRESULT hr = swapChain_->GetFrameStatistics(&s);
+    if (hr == DXGI_ERROR_FRAME_STATISTICS_DISJOINT) return ShownResult::NotYet;
+    if (FAILED(hr) || s.SyncQPCTime.QuadPart == 0) return ShownResult::Unknown;
+
+    // A sample of the screen's refresh timeline, for the period below.
+    const UINT prevRefresh = lastSyncRefresh_;
+    const LONGLONG prevQpc = lastSyncQpc_;
+    if (s.SyncRefreshCount != lastSyncRefresh_) {
+        lastSyncRefresh_ = s.SyncRefreshCount;
+        lastSyncQpc_ = s.SyncQPCTime.QuadPart;
+    }
+
+    if (s.PresentCount < presentId) return ShownResult::NotYet;
+    if (s.PresentCount > presentId) return ShownResult::Unknown;  // a newer frame already showed
+
+    // The frame showed at refresh PresentRefreshCount. SyncQPCTime is the
+    // time of refresh SyncRefreshCount, usually the same one.
+    const UINT behind = s.SyncRefreshCount - s.PresentRefreshCount;
+    if (behind == 0) {
+        qpc = s.SyncQPCTime.QuadPart;
+        return ShownResult::Shown;
+    }
+    const UINT refreshes = s.SyncRefreshCount - prevRefresh;
+    if (prevQpc == 0 || refreshes == 0 || refreshes > 1000 || behind > 8) {
+        return ShownResult::Unknown;
+    }
+    const LONGLONG period = (s.SyncQPCTime.QuadPart - prevQpc) / refreshes;
+    qpc = s.SyncQPCTime.QuadPart - period * behind;
+    return ShownResult::Shown;
 }
 
 // ---- Overlay ---------------------------------------------------------------

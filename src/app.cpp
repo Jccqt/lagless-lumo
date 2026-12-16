@@ -83,7 +83,8 @@ std::wstring FormatLabel(const VideoFormat& f) {
 
 }  // namespace
 
-void DelayStats::Add(const double stages[kStageCount]) {
+void DelayStats::Add(const double stages[kStageCount], bool screenKnown) {
+    if (!screenKnown) screenUnknown++;
     double total = 0.0;
     for (int i = 0; i < kStageCount; ++i) {
         total += stages[i];
@@ -356,6 +357,35 @@ void App::RenderLoop() {
     LONGLONG arrival = 0, taken = 0, uploaded = 0;
     Microsoft::WRL::ComPtr<IMFSample> retired;  // released at the end of each pass
 
+    // With vsync on, a shown frame's stats wait here until Windows says when
+    // it reached the screen, which is after the next screen refresh.
+    struct ScreenWait {
+        bool active = false;
+        double stages[kStageCount] = {};
+        UINT presentId = 0;
+        LONGLONG presentEnd = 0;
+        int tries = 0;
+    } screenWait;
+    auto addStats = [&](const double stages[kStageCount], bool screenKnown) {
+        std::lock_guard<std::mutex> lock(statsMutex_);
+        titleStats_.Add(stages, screenKnown);
+        logStats_.Add(stages, screenKnown);
+    };
+    // final: no more chances, so a frame Windows hasn't reported counts as unknown.
+    auto resolveScreenWait = [&](bool final) {
+        if (!screenWait.active) return;
+        LONGLONG shown = 0;
+        const Renderer::ShownResult r = renderer_.WhenShown(screenWait.presentId, shown);
+        if (r == Renderer::ShownResult::NotYet && !final && ++screenWait.tries < 4) return;
+        const bool known = r == Renderer::ShownResult::Shown;
+        if (known) {
+            screenWait.stages[kStageScreen] =
+                std::max(0.0, static_cast<double>(shown - screenWait.presentEnd) * toMs);
+        }
+        addStats(screenWait.stages, known);
+        screenWait.active = false;
+    };
+
     // The overlay (control bar, settings panel, message) as last handed over
     // by the window thread. It is copied only when it has changed.
     OverlayState overlay;
@@ -402,6 +432,7 @@ void App::RenderLoop() {
             gotSwap = true;
         }
         if (gotSwap) swapReady = true;
+        resolveScreenWait(false);
         if (index == 1) {
             renderer_.Resize();  // does nothing if the size is unchanged
             refreshOverlay();
@@ -442,10 +473,19 @@ void App::RenderLoop() {
             if (pending) {
                 const double stages[kStageCount] = {
                     (taken - arrival) * toMs, (uploaded - taken) * toMs,
-                    (start.QuadPart - uploaded) * toMs, (end.QuadPart - start.QuadPart) * toMs};
-                std::lock_guard<std::mutex> lock(statsMutex_);
-                titleStats_.Add(stages);
-                logStats_.Add(stages);
+                    (start.QuadPart - uploaded) * toMs, (end.QuadPart - start.QuadPart) * toMs,
+                    0.0};
+                if (renderer_.Vsync() && renderer_.LastPresentId() != 0) {
+                    resolveScreenWait(true);  // an older frame still waiting gives up
+                    screenWait.active = true;
+                    std::copy(stages, stages + kStageCount, screenWait.stages);
+                    screenWait.presentId = renderer_.LastPresentId();
+                    screenWait.presentEnd = end.QuadPart;
+                    screenWait.tries = 0;
+                } else {
+                    resolveScreenWait(true);
+                    addStats(stages, true);
+                }
             }
             swapReady = false;
             pending = false;
@@ -534,7 +574,7 @@ void App::BuildPanelRows() {
     add(Kind::Section, L"DISPLAY");
     add(Kind::Toggle, L"Fullscreen", L"F11", fullscreen_, kCmdFullscreen);
     add(Kind::Toggle, L"Start in fullscreen", L"", options_.fullscreen, kCmdStartFullscreen);
-    add(Kind::Toggle, L"Vsync (adds about 1 frame)", L"V", renderer_.Vsync(), kCmdVsync);
+    add(Kind::Toggle, L"Vsync (adds up to 1 refresh)", L"V", renderer_.Vsync(), kCmdVsync);
     add(Kind::Toggle, L"Full color range (PC)", L"R", renderer_.FullRange(), kCmdFullRange);
 
     // Stats
@@ -921,6 +961,13 @@ void App::UpdateTitle() {
     const uint64_t skipped = skippedNow - titleSkippedStart_;
     const double avgMs = stats.frames ? stats.totalSum / stats.frames : 0.0;
 
+    // With vsync on, part of the delay is waiting for the screen's next refresh.
+    wchar_t screenNote[64] = L"";
+    if (renderer_.Vsync() && stats.frames) {
+        _snwprintf_s(screenNote, _countof(screenNote), _TRUNCATE, L", %.1f of it waiting for the screen",
+                     stats.stageSum[kStageScreen] / stats.frames);
+    }
+
     wchar_t title[512];
     if (!options_.showStats) {
         _snwprintf_s(title, _countof(title), _TRUNCATE, L"%s", kAppName);
@@ -934,10 +981,10 @@ void App::UpdateTitle() {
         _snwprintf_s(
             title, _countof(title), _TRUNCATE,
             L"%s  |  %ux%u %s %.0f Hz  |  in %.0f fps, shown %.0f fps, skipped %llu  |  "
-            L"in-app delay %.1f ms (max %.1f)  |  vsync %s  |  %s range%s",
+            L"in-app delay %.1f ms (max %.1f)%s  |  vsync %s  |  %s range%s",
             kAppName, f.width, f.height, SubtypeName(f.subtype).c_str(), f.Fps(),
             captured / seconds, stats.frames / seconds, static_cast<unsigned long long>(skipped),
-            avgMs, stats.totalMax, renderer_.Vsync() ? L"on" : L"off",
+            avgMs, stats.totalMax, screenNote, renderer_.Vsync() ? L"on" : L"off",
             renderer_.FullRange() ? L"full" : L"limited",
             !audio_.Running() ? L"  |  no audio" : (audio_.Muted() ? L"  |  muted" : L""));
     }
@@ -977,16 +1024,21 @@ void App::LogDelay() {
     }
     if (s.frames == 0) return;
     const double n = static_cast<double>(s.frames);
-    Log(L"Delay, last 10 s: avg %.2f ms, worst 1%% %.2f ms, max %.2f ms, over 1 ms %u of %u "
-        L"frames. Avg/max per step: "
-        L"wake %.2f/%.2f, copy %.2f/%.2f, wait %.2f/%.2f, present %.2f/%.2f. Slowest frame: "
-        L"wake %.2f, copy %.2f, wait %.2f, present %.2f.",
-        s.totalSum / n, s.Percentile(0.99), s.totalMax, s.overOneMs, s.frames,
-        s.stageSum[kStageWake] / n,
-        s.stageMax[kStageWake], s.stageSum[kStageCopy] / n, s.stageMax[kStageCopy],
-        s.stageSum[kStageWait] / n, s.stageMax[kStageWait], s.stageSum[kStagePresent] / n,
-        s.stageMax[kStagePresent], s.slowest[kStageWake], s.slowest[kStageCopy],
-        s.slowest[kStageWait], s.slowest[kStagePresent]);
+    Log(L"Delay, last 10 s (vsync %s): avg %.2f ms, worst 1%% %.2f ms, max %.2f ms, over 1 ms "
+        L"%u of %u frames. Avg/max per step: wake %.2f/%.2f, copy %.2f/%.2f, wait %.2f/%.2f, "
+        L"present %.2f/%.2f, screen %.2f/%.2f. Slowest frame: wake %.2f, copy %.2f, wait %.2f, "
+        L"present %.2f, screen %.2f.",
+        renderer_.Vsync() ? L"on" : L"off", s.totalSum / n, s.Percentile(0.99), s.totalMax,
+        s.overOneMs, s.frames, s.stageSum[kStageWake] / n, s.stageMax[kStageWake],
+        s.stageSum[kStageCopy] / n, s.stageMax[kStageCopy], s.stageSum[kStageWait] / n,
+        s.stageMax[kStageWait], s.stageSum[kStagePresent] / n, s.stageMax[kStagePresent],
+        s.stageSum[kStageScreen] / n, s.stageMax[kStageScreen], s.slowest[kStageWake],
+        s.slowest[kStageCopy], s.slowest[kStageWait], s.slowest[kStagePresent],
+        s.slowest[kStageScreen]);
+    if (s.screenUnknown > 0) {
+        Log(L"Windows could not say when %u of %u vsync frames reached the screen; their screen "
+            L"wait counts as 0.", s.screenUnknown, s.frames);
+    }
 }
 
 void App::ToggleFullscreen() {

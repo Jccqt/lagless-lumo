@@ -19,7 +19,9 @@
 namespace lumo {
 
 // Where a frame's in-app delay goes, from arriving to being handed to Windows.
-enum DelayStage { kStageWake, kStageCopy, kStageWait, kStagePresent, kStageCount };
+// screen: with vsync on, the time from the present to the frame reaching
+// the screen. With vsync off the frame shows at once, so it stays 0.
+enum DelayStage { kStageWake, kStageCopy, kStageWait, kStagePresent, kStageScreen, kStageCount };
 
 struct DelayStats {
     uint32_t frames = 0;
@@ -30,12 +32,13 @@ struct DelayStats {
     double slowest[kStageCount] = {};  // the stages of the slowest frame
     // How many frames took each 0.01 ms of total delay, for the worst-1% figure.
     // The last bin also counts anything slower.
-    static constexpr int kBins = 500;
+    static constexpr int kBins = 2500;  // up to 25 ms, enough for vsync at 60 Hz
     static constexpr double kBinMs = 0.01;
     uint16_t histogram[kBins] = {};
     uint32_t overOneMs = 0;  // frames whose total delay passed 1 ms
+    uint32_t screenUnknown = 0;  // vsync frames whose screen time Windows couldn't tell
 
-    void Add(const double stages[kStageCount]);
+    void Add(const double stages[kStageCount], bool screenKnown = true);
     // The delay that this share of frames stayed under, e.g. 0.99.
     double Percentile(double share) const;
 };
