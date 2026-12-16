@@ -33,6 +33,10 @@ add_executable(LaglessLumo WIN32
     src/log.h
     src/options.cpp
     src/options.h
+    src/overlay.cpp
+    src/overlay.h
+    src/resource.h
+    src/app.rc
     src/renderer.cpp
     src/renderer.h
     src/settings.cpp
@@ -56,7 +60,7 @@ else()
 endif()
 
 target_link_libraries(LaglessLumo PRIVATE
-    d3d11 dxgi d3dcompiler
+    d3d11 dxgi d3dcompiler d2d1 dwrite
     mfplat mf mfreadwrite mfuuid
     ole32 oleaut32 uuid
     avrt cfgmgr32 shell32 user32 winmm

@@ -1,0 +1,4 @@
+#include "resource.h"
+
+// The app's icon: the exe in Explorer, the window and the taskbar.
+IDI_APP ICON "../assets/app.ico"

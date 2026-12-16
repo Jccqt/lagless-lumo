@@ -53,40 +53,72 @@ void LoadSettings(Options& o) {
     o.fullRange = ReadBool(L"FullRange", o.fullRange);
     o.fullscreen = ReadBool(L"StartFullscreen", o.fullscreen);
     o.showStats = ReadBool(L"ShowStats", o.showStats);
+    o.muted = ReadBool(L"Muted", o.muted);
+
+    const std::wstring path = SettingsFilePath();
+    const int ww = GetPrivateProfileIntW(kSection, L"WindowWidth", 0, path.c_str());
+    const int wh = GetPrivateProfileIntW(kSection, L"WindowHeight", 0, path.c_str());
+    if (ww >= 200 && wh >= 150 && ww <= 16384 && wh <= 16384) {  // anything else: the default
+        o.windowX = GetPrivateProfileIntW(kSection, L"WindowX", 0, path.c_str());
+        o.windowY = GetPrivateProfileIntW(kSection, L"WindowY", 0, path.c_str());
+        o.windowWidth = ww;
+        o.windowHeight = wh;
+        o.windowMaximized = ReadBool(L"WindowMaximized", false);
+    }
     Log(L"Settings loaded from %s", SettingsFilePath().c_str());
 }
 
 void SaveSettings(const Options& o) {
+    // Written to a copy first, which then replaces the file in one step, so a
+    // crash or power cut mid-save never leaves a half-written file.
     const std::wstring path = SettingsFilePath();
-    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
-        // Start the file as UTF-16 so device names in any language survive.
-        HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+    const std::wstring temp = path + L".tmp";
+    if (!CopyFileW(path.c_str(), temp.c_str(), FALSE)) {
+        // No file yet. Start it as UTF-16 so device names in any language survive.
+        HANDLE file = CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
                                   FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (file != INVALID_HANDLE_VALUE) {
-            const wchar_t header[] = L"\xFEFF; Lagless Lumo settings. Delete this file to reset.\r\n";
-            DWORD written = 0;
-            WriteFile(file, header, static_cast<DWORD>(sizeof(header) - sizeof(wchar_t)), &written,
-                      nullptr);
-            CloseHandle(file);
+        if (file == INVALID_HANDLE_VALUE) {
+            Log(L"Could not save the settings to %s", path.c_str());
+            return;
         }
+        const wchar_t header[] = L"\xFEFF; Lagless Lumo settings. Delete this file to reset.\r\n";
+        DWORD written = 0;
+        WriteFile(file, header, static_cast<DWORD>(sizeof(header) - sizeof(wchar_t)), &written,
+                  nullptr);
+        CloseHandle(file);
     }
 
     auto write = [&](const wchar_t* key, const std::wstring& value) {
-        return WritePrivateProfileStringW(kSection, key, value.c_str(), path.c_str()) != FALSE;
+        return WritePrivateProfileStringW(kSection, key, value.c_str(), temp.c_str()) != FALSE;
     };
     auto flag = [](bool b) { return std::wstring(b ? L"1" : L"0"); };
+    auto number = [](int n) { return std::to_wstring(n); };
 
     bool ok = write(L"Device", o.deviceName);
-    ok = write(L"Resolution", std::to_wstring(o.width) + L"x" + std::to_wstring(o.height)) && ok;
-    ok = write(L"Fps", std::to_wstring(o.fps)) && ok;
+    ok = write(L"Resolution", number(o.width) + L"x" + number(o.height)) && ok;
+    ok = write(L"Fps", number(o.fps)) && ok;
     ok = write(L"Format", PixelFormatName(o.format)) && ok;
     ok = write(L"Sound", flag(o.audio)) && ok;
     ok = write(L"SoundInput", o.audioDeviceName) && ok;
+    ok = write(L"Muted", flag(o.muted)) && ok;
     ok = write(L"Vsync", flag(o.vsync)) && ok;
     ok = write(L"FullRange", flag(o.fullRange)) && ok;
     ok = write(L"StartFullscreen", flag(o.fullscreen)) && ok;
     ok = write(L"ShowStats", flag(o.showStats)) && ok;
-    if (!ok) Log(L"Could not save the settings to %s", path.c_str());
+    if (o.windowWidth > 0) {
+        ok = write(L"WindowX", number(o.windowX)) && ok;
+        ok = write(L"WindowY", number(o.windowY)) && ok;
+        ok = write(L"WindowWidth", number(o.windowWidth)) && ok;
+        ok = write(L"WindowHeight", number(o.windowHeight)) && ok;
+        ok = write(L"WindowMaximized", flag(o.windowMaximized)) && ok;
+    }
+    WritePrivateProfileStringW(nullptr, nullptr, nullptr, temp.c_str());  // flush the cache
+
+    if (!ok || !MoveFileExW(temp.c_str(), path.c_str(),
+                            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        Log(L"Could not save the settings to %s", path.c_str());
+        DeleteFileW(temp.c_str());
+    }
 }
 
 void ResetSettings() {

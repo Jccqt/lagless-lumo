@@ -20,6 +20,14 @@ struct Options {
     // Audio
     bool audio = true;
     std::wstring audioDeviceName;  // part of the audio input name to match
+    bool muted = false;
+
+    // Window size and place, as last left. Width 0 means the default.
+    int windowX = 0;
+    int windowY = 0;
+    int windowWidth = 0;
+    int windowHeight = 0;
+    bool windowMaximized = false;
 
     // Display
     bool fullscreen = false;
