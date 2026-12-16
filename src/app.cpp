@@ -304,6 +304,8 @@ bool App::StartDevices() {
     }
     captureRunning_ = true;
     captureStartQpc_ = NowQpc();
+    lastReopenQpc_ = 0;
+    reopenCount_ = 0;
     StartAudio();
     return true;
 }
@@ -875,18 +877,46 @@ void App::SetVideoMessage(const std::wstring& title, const std::wstring& body) {
 // Keeps the on-screen message in step with the capture card, once a second.
 void App::RefreshVideoMessage() {
     if (!captureRunning_) return;  // StartDevices already set the reason
-    const double seconds = static_cast<double>(NowQpc() - captureStartQpc_) /
-                           static_cast<double>(qpcFrequency_.QuadPart);
-    if (!capture_.Connected()) {
+    const LONGLONG now = NowQpc();
+    const double freq = static_cast<double>(qpcFrequency_.QuadPart);
+    const double sinceStart = static_cast<double>(now - captureStartQpc_) / freq;
+    const LONGLONG lastFrame = capture_.LastFrameQpc();
+    const double sinceFrame = lastFrame ? static_cast<double>(now - lastFrame) / freq : sinceStart;
+    const bool reopening = lastReopenQpc_ && static_cast<double>(now - lastReopenQpc_) / freq < 4.0;
+    if (!capture_.Connected() && !reopening) {
         SetVideoMessage(videoName_ + L" was disconnected",
                         L"Plug it back in. Lagless Lumo reconnects by itself.");
-    } else if (capture_.FramesCaptured() == 0 && seconds > 2.0) {
+    } else if (sinceFrame > 2.0 && sinceStart > 2.0) {
         SetVideoMessage(L"Waiting for video",
-                        L"Check the HDMI cable, and that the console is on and docked. "
-                        L"Copy-protected (HDCP) video shows as black.");
-    } else if (capture_.FramesCaptured() > 0) {
+                        L"Check the HDMI cable, and that the console is on and docked. The "
+                        L"picture comes back by itself. Copy-protected (HDCP) video shows as "
+                        L"black.");
+    } else if (lastFrame) {
         SetVideoMessage(L"", L"");
     }
+}
+
+// Some cards stay connected but stop sending frames after the signal drops
+// (a console undocked or switched off), and only start again once they are
+// opened again. If no frame has come for a few seconds, the card is opened
+// again, and again from time to time while the signal stays away.
+void App::WatchCapture() {
+    if (!captureRunning_ || restarting_) return;
+    const LONGLONG now = NowQpc();
+    const double freq = static_cast<double>(qpcFrequency_.QuadPart);
+    const LONGLONG lastFrame = capture_.LastFrameQpc();
+    if (lastFrame && lastFrame > lastReopenQpc_) reopenCount_ = 0;  // frames came back
+    if (!capture_.Connected()) return;  // the capture thread is already reconnecting
+    const LONGLONG since = std::max({lastFrame, captureStartQpc_, lastReopenQpc_});
+    const double quiet = static_cast<double>(now - since) / freq;
+    const double wait = reopenCount_ == 0 ? 3.0 : reopenCount_ < 3 ? 5.0 : 10.0;
+    if (quiet < wait) return;
+    if (reopenCount_ < 3 || reopenCount_ % 30 == 0) {
+        Log(L"No frames for %.0f s: opening the capture card again.", quiet);
+    }
+    reopenCount_++;
+    lastReopenQpc_ = now;
+    capture_.Reopen();
 }
 
 // Hands the window thread's overlay state to the render thread.
@@ -1159,6 +1189,7 @@ LRESULT App::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         case WM_TIMER:
             if (wp == kTimerTitle) {
+                WatchCapture();
                 UpdateTitle();
                 if (++titleTicks_ % 10 == 0) LogDelay();
             } else if (wp == kTimerHideBar) {

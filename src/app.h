@@ -84,6 +84,7 @@ private:
     void SyncBarState();
     void SetVideoMessage(const std::wstring& title, const std::wstring& body);
     void RefreshVideoMessage();
+    void WatchCapture();
     void PushOverlay();
     OverlayLayout CurrentLayout() const;
 
@@ -131,6 +132,8 @@ private:
     LONGLONG fadeUntil_ = 0;
     std::atomic<bool> videoFlowing_{false};  // frames arrive, so each one redraws
     LONGLONG captureStartQpc_ = 0;
+    LONGLONG lastReopenQpc_ = 0;  // when WatchCapture last opened the card again
+    int reopenCount_ = 0;         // tries since the last frame
 
     bool fullscreen_ = false;
     WINDOWPLACEMENT windowedPlacement_ = {sizeof(WINDOWPLACEMENT)};
