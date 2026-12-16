@@ -87,6 +87,7 @@ private:
     OverlayLayout CurrentLayout() const;
 
     void ToggleMute();
+    void SaveWindowPlacement();
     void SetVsync(bool on);
     void SetFullRange(bool on);
     void SetShowStats(bool on);

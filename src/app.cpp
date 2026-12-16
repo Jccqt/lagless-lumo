@@ -155,8 +155,9 @@ int App::Run() {
     // If the card cannot be opened, a message says so on screen and the window
     // stays open, so another device or format can be picked in the settings.
     StartDevices();
+    audio_.SetMuted(options_.muted);  // as last left
 
-    ShowWindow(hwnd_, SW_SHOW);
+    ShowWindow(hwnd_, saved_.windowWidth > 0 && saved_.windowMaximized ? SW_SHOWMAXIMIZED : SW_SHOW);
     if (options_.fullscreen) ToggleFullscreen();
     SyncBarState();
     ShowBar(4000);  // shown briefly at start, so the controls are easy to find
@@ -181,6 +182,7 @@ int App::Run() {
     KillTimer(hwnd_, kTimerHideBar);
     KillTimer(hwnd_, kTimerFade);
     StopRenderThread();
+    SaveWindowPlacement();
     StopDevices();
     return 0;
 }
@@ -209,7 +211,42 @@ bool App::CreateMainWindow() {
 
     hwnd_ = CreateWindowExW(0, kWindowClass, kAppName, style, x, y, w, h, nullptr, nullptr,
                             instance, this);
-    return hwnd_ != nullptr;
+    if (!hwnd_) return false;
+
+    // The size and place it was last left at, if that is still on a screen.
+    if (saved_.windowWidth > 0) {
+        RECT last = {saved_.windowX, saved_.windowY, saved_.windowX + saved_.windowWidth,
+                     saved_.windowY + saved_.windowHeight};
+        if (MonitorFromRect(&last, MONITOR_DEFAULTTONULL)) {
+            WINDOWPLACEMENT wp = {sizeof(wp)};
+            GetWindowPlacement(hwnd_, &wp);
+            wp.rcNormalPosition = last;
+            wp.showCmd = SW_HIDE;  // shown later by Run
+            SetWindowPlacement(hwnd_, &wp);
+        }
+    }
+    return true;
+}
+
+// Remembers the window's size and place for next time.
+void App::SaveWindowPlacement() {
+    WINDOWPLACEMENT wp = {sizeof(wp)};
+    if (fullscreen_) wp = windowedPlacement_;
+    else if (!GetWindowPlacement(hwnd_, &wp)) return;
+    const RECT& r = wp.rcNormalPosition;
+    if (r.right - r.left < 200 || r.bottom - r.top < 150) return;
+    const bool maximized = wp.showCmd == SW_SHOWMAXIMIZED || (wp.flags & WPF_RESTORETOMAXIMIZED);
+    if (saved_.windowX == r.left && saved_.windowY == r.top &&
+        saved_.windowWidth == r.right - r.left && saved_.windowHeight == r.bottom - r.top &&
+        saved_.windowMaximized == maximized) {
+        return;  // unchanged
+    }
+    saved_.windowX = r.left;
+    saved_.windowY = r.top;
+    saved_.windowWidth = r.right - r.left;
+    saved_.windowHeight = r.bottom - r.top;
+    saved_.windowMaximized = maximized;
+    SaveSettings(saved_);
 }
 
 bool App::StartDevices() {
@@ -832,6 +869,8 @@ void App::PushOverlay() {
 
 void App::ToggleMute() {
     audio_.SetMuted(!audio_.Muted());
+    options_.muted = saved_.muted = audio_.Muted();
+    SaveSettings(saved_);
     Log(L"Audio %s.", audio_.Muted() ? L"muted" : L"unmuted");
     UpdateTitle();
     RefreshPanel();
