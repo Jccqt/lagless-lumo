@@ -55,6 +55,13 @@ void LoadSettings(Options& o) {
     o.showStats = ReadBool(L"ShowStats", o.showStats);
     o.muted = ReadBool(L"Muted", o.muted);
 
+    for (int i = 0; i < kHotkeyCount; ++i) {
+        const auto action = static_cast<HotkeyAction>(i);
+        const std::wstring text = ReadString(HotkeyIniName(action), L"?");
+        Hotkey key;
+        if (text != L"?" && ParseHotkey(text, key)) o.keys[static_cast<size_t>(i)] = key;
+    }
+
     const std::wstring path = SettingsFilePath();
     const int ww = GetPrivateProfileIntW(kSection, L"WindowWidth", 0, path.c_str());
     const int wh = GetPrivateProfileIntW(kSection, L"WindowHeight", 0, path.c_str());
@@ -105,6 +112,10 @@ void SaveSettings(const Options& o) {
     ok = write(L"FullRange", flag(o.fullRange)) && ok;
     ok = write(L"StartFullscreen", flag(o.fullscreen)) && ok;
     ok = write(L"ShowStats", flag(o.showStats)) && ok;
+    for (int i = 0; i < kHotkeyCount; ++i) {
+        const auto action = static_cast<HotkeyAction>(i);
+        ok = write(HotkeyIniName(action), HotkeyText(o.keys[static_cast<size_t>(i)])) && ok;
+    }
     if (o.windowWidth > 0) {
         ok = write(L"WindowX", number(o.windowX)) && ok;
         ok = write(L"WindowY", number(o.windowY)) && ok;

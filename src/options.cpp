@@ -79,14 +79,16 @@ Options given here override them for this run only.
   --full-range            Treat the video as full-range (PC levels) instead of limited (TV levels).
   --help                  Show this help.
 
-Keys:
-  Right-click or Tab             Settings menu
-  F11, Alt+Enter, double-click   Toggle fullscreen
-  Esc                            Leave fullscreen
+Keys (the defaults; change them in Settings > Hotkeys):
+  Tab or the gear button         Settings
+  F, Alt+Enter, double-click     Toggle fullscreen
+  Esc                            Close settings or leave fullscreen
   M                              Mute or unmute audio
   V                              Toggle vsync
   R                              Toggle full/limited color range
   I                              Show or hide stats in the window title
+  P                              Take a screenshot
+  Ctrl+R                         Start or stop recording
 )";
 }
 

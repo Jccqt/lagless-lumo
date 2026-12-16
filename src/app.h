@@ -98,6 +98,10 @@ private:
     void ToggleFullscreen();
     void ShowError(const std::wstring& text);
 
+    bool OnKeyDown(UINT vk, LPARAM lp);
+    std::wstring KeyText(HotkeyAction action) const;  // "" if the action has no key
+    void RunHotkey(HotkeyAction action);
+
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 

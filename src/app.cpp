@@ -156,7 +156,8 @@ int App::Run() {
     // Settings can also be opened from the window's system menu (Alt+Space).
     if (HMENU system = GetSystemMenu(hwnd_, FALSE)) {
         AppendMenuW(system, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(system, MF_STRING, kSysCmdSettings, L"Settings\tTab");
+        AppendMenuW(system, MF_STRING, kSysCmdSettings,
+                    (L"Settings\t" + KeyText(HotkeyAction::Settings)).c_str());
     }
 
     if (TakeLastCrash()) {
@@ -636,7 +637,7 @@ void App::BuildPanelRows() {
     // Sound
     add(Kind::Section, L"SOUND");
     add(Kind::Toggle, L"Play sound", L"", options_.audio, kCmdSound);
-    add(Kind::Toggle, L"Mute", L"M", audio_.Muted(), kCmdMute, audio_.Running());
+    add(Kind::Toggle, L"Mute", KeyText(HotkeyAction::Mute), audio_.Muted(), kCmdMute, audio_.Running());
     std::wstring input = options_.audioDeviceName.empty() ? L"Automatic" : options_.audioDeviceName;
     add(Kind::Choice, L"Sound input", input, expanded_ == kCmdExpandSound, kCmdExpandSound);
     if (expanded_ == kCmdExpandSound) {
@@ -651,14 +652,14 @@ void App::BuildPanelRows() {
 
     // Display
     add(Kind::Section, L"DISPLAY");
-    add(Kind::Toggle, L"Fullscreen", L"F11", fullscreen_, kCmdFullscreen);
+    add(Kind::Toggle, L"Fullscreen", KeyText(HotkeyAction::Fullscreen), fullscreen_, kCmdFullscreen);
     add(Kind::Toggle, L"Start in fullscreen", L"", options_.fullscreen, kCmdStartFullscreen);
-    add(Kind::Toggle, L"Vsync (adds up to 1 refresh)", L"V", renderer_.Vsync(), kCmdVsync);
-    add(Kind::Toggle, L"Full color range (PC)", L"R", renderer_.FullRange(), kCmdFullRange);
+    add(Kind::Toggle, L"Vsync (adds up to 1 refresh)", KeyText(HotkeyAction::Vsync), renderer_.Vsync(), kCmdVsync);
+    add(Kind::Toggle, L"Full color range (PC)", KeyText(HotkeyAction::ColorRange), renderer_.FullRange(), kCmdFullRange);
 
     // Stats
     add(Kind::Section, L"STATS");
-    add(Kind::Toggle, L"Stats in the title bar", L"I", options_.showStats, kCmdShowStats);
+    add(Kind::Toggle, L"Stats in the title bar", KeyText(HotkeyAction::Stats), options_.showStats, kCmdShowStats);
 
     add(Kind::Section, L"");
     add(Kind::Action, L"Reset all settings", L"", false, kCmdReset);
@@ -1173,6 +1174,37 @@ void App::ToggleFullscreen() {
     RefreshPanel();
 }
 
+std::wstring App::KeyText(HotkeyAction action) const {
+    const Hotkey& key = options_.keys[static_cast<size_t>(action)];
+    return key.Empty() ? L"" : HotkeyText(key);
+}
+
+// True if the key did something.
+bool App::OnKeyDown(UINT vk, LPARAM lp) {
+    if (lp & (1 << 30)) return true;  // ignore key repeat
+    if (vk == VK_ESCAPE) {
+        if (ui_.panelOpen) ClosePanel();
+        else if (fullscreen_) ToggleFullscreen();
+        return true;
+    }
+    const HotkeyAction action = FindHotkey(options_.keys, HotkeyFromKeyDown(vk));
+    if (action == HotkeyAction::Count) return false;
+    RunHotkey(action);
+    return true;
+}
+
+void App::RunHotkey(HotkeyAction action) {
+    switch (action) {
+        case HotkeyAction::Settings: TogglePanel(); break;
+        case HotkeyAction::Fullscreen: ToggleFullscreen(); break;
+        case HotkeyAction::Mute: ToggleMute(); break;
+        case HotkeyAction::Vsync: SetVsync(!renderer_.Vsync()); break;
+        case HotkeyAction::ColorRange: SetFullRange(!renderer_.FullRange()); break;
+        case HotkeyAction::Stats: SetShowStats(!options_.showStats); break;
+        default: break;
+    }
+}
+
 LRESULT CALLBACK App::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     App* app = nullptr;
     if (msg == WM_NCCREATE) {
@@ -1286,41 +1318,18 @@ LRESULT App::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         case WM_SYSKEYDOWN:
             if (wp == VK_RETURN && (lp & (1 << 29))) {  // Alt+Enter
-                ToggleFullscreen();
+                if (!(lp & (1 << 30))) ToggleFullscreen();
                 return 0;
             }
-            break;
+            if (OnKeyDown(static_cast<UINT>(wp), lp)) return 0;
+            break;  // Alt+F4 and the window menu keep working
 
         case WM_SYSCHAR:
             if (wp == VK_RETURN) return 0;  // no beep after Alt+Enter
             break;
 
         case WM_KEYDOWN:
-            if (lp & (1 << 30)) return 0;  // ignore key repeat
-            switch (wp) {
-                case VK_F11: ToggleFullscreen(); return 0;
-                case VK_ESCAPE:
-                    if (ui_.panelOpen) ClosePanel();
-                    else if (fullscreen_) ToggleFullscreen();
-                    return 0;
-                case 'M':
-                    ToggleMute();
-                    return 0;
-                case 'V':
-                    SetVsync(!renderer_.Vsync());
-                    return 0;
-                case 'R':
-                    SetFullRange(!renderer_.FullRange());
-                    return 0;
-                case 'I':
-                    SetShowStats(!options_.showStats);
-                    return 0;
-                case VK_TAB:
-                    TogglePanel();
-                    return 0;
-                default:
-                    break;
-            }
+            if (OnKeyDown(static_cast<UINT>(wp), lp)) return 0;
             break;
 
         case WM_CLOSE:

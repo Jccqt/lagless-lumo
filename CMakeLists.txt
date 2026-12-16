@@ -31,6 +31,8 @@ add_executable(LaglessLumo WIN32
     src/crash_report.h
     src/device_info.cpp
     src/device_info.h
+    src/hotkeys.cpp
+    src/hotkeys.h
     src/log.cpp
     src/log.h
     src/options.cpp

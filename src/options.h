@@ -3,6 +3,8 @@
 
 #include <string>
 
+#include "hotkeys.h"
+
 namespace lumo {
 
 enum class PixelFormat { Auto, NV12, YUY2, MJPG, RGB24 };
@@ -34,6 +36,9 @@ struct Options {
     bool vsync = false;
     bool fullRange = false;        // treat video as full-range (0-255) YUV
     bool showStats = true;         // stats in the window title
+
+    // Keyboard shortcuts, changeable in the settings.
+    HotkeySet keys = DefaultHotkeys();
 
     // Actions
     bool list = false;
