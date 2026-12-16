@@ -1424,6 +1424,7 @@ void App::UpdateTitle() {
     } else {
         SetWindowTextW(hwnd_, title);
     }
+    if (recorder_.Recording() && ui_.panelOpen && ui_.tab == kTabRecord) RefreshPanel();  // the clock
 
     // Frames redraw the screen by themselves while video plays.
     videoFlowing_ = captureRunning_ && capture_.Connected() && captured > 0;
