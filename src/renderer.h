@@ -34,9 +34,10 @@ public:
     bool UploadFrame(const CapturedFrame& frame);
 
     // Draws the last uploaded frame (letterboxed), then the overlay if one is
-    // given (control bar, settings panel or message), and presents it. The
-    // overlay is drawn with Direct2D only while something of it shows.
-    bool Present(const OverlayState* overlay = nullptr, float barOpacity = 0.0f);
+    // given, and presents it. The settings button is a small ready-made
+    // picture drawn in one step; Direct2D runs only while the panel, a
+    // message or a toast shows.
+    bool Present(const OverlayState* overlay = nullptr);
 
     // With vsync on, when the last presented frame reached the screen.
     // Shown: qpc holds the time. NotYet: ask again later. Unknown: Windows
@@ -79,7 +80,9 @@ private:
         Microsoft::WRL::ComPtr<IDWriteTextFormat> section;   // small headings
         Microsoft::WRL::ComPtr<IDWriteTextFormat> note;      // help text
         Microsoft::WRL::ComPtr<IDWriteTextFormat> title;     // panel title
-        Microsoft::WRL::ComPtr<IDWriteTextFormat> status;    // bar status text
+        Microsoft::WRL::ComPtr<IDWriteTextFormat> toast;     // short notes at the bottom
+        Microsoft::WRL::ComPtr<IDWriteTextFormat> tab;       // panel tabs
+        Microsoft::WRL::ComPtr<IDWriteTextFormat> key;       // key names in the panel
         Microsoft::WRL::ComPtr<IDWriteTextFormat> icon;      // icon glyphs
         Microsoft::WRL::ComPtr<IDWriteTextFormat> bigIcon;   // message icon
         Microsoft::WRL::ComPtr<IDWriteTextFormat> msgTitle;  // message title
@@ -89,8 +92,10 @@ private:
     bool CreateTextFormats(float scale);
     void ReleaseOverlayTarget();
     void ReleaseOverlay();
-    void DrawOverlay(const OverlayState& overlay, float barOpacity);
-    void DrawBar(const OverlayLayout& layout, const OverlayState& o, float opacity);
+    void DrawOverlay(const OverlayState& overlay);
+    bool EnsureButtonTexture(float scale, bool hover);
+    void DrawSettingsButton(const OverlayLayout& layout, bool hover);
+    void DrawToast(const OverlayState& o, float scale);
     void DrawPanel(const OverlayLayout& layout, const OverlayState& o);
     void DrawMessage(const OverlayState& o, float scale);
     ID2D1SolidColorBrush* Brush(UINT32 rgb, float alpha);
@@ -138,6 +143,15 @@ private:
     Microsoft::WRL::ComPtr<IDWriteFactory> dwrite_;
     Microsoft::WRL::ComPtr<IDWriteInlineObject> ellipsis_;
     TextFormats text_;
+
+    // The settings button, drawn once into a small texture and then
+    // blended over the video each frame.
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> buttonTex_;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> buttonSrv_;
+    Microsoft::WRL::ComPtr<ID3D11BlendState> blendPremultiplied_;
+    UINT buttonSize_ = 0;
+    bool buttonHover_ = false;
+    bool buttonReady_ = false;
     float textScale_ = 0.0f;       // the scale the text formats were made for
     bool overlayFailed_ = false;   // Direct2D could not start; the video still works
 

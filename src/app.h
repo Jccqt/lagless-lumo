@@ -14,6 +14,7 @@
 #include "options.h"
 #include "overlay.h"
 #include "renderer.h"
+#include "screenshot.h"
 #include "video_capture.h"
 
 namespace lumo {
@@ -59,30 +60,34 @@ private:
     void StartAudio();
     void StopDevices();
     void RestartDevices();
+    void RequestRestart();  // restarts capture soon, from the message loop
     bool StartRenderThread();
     void StopRenderThread();
     void WakeRenderThread();
     static DWORD WINAPI RenderThreadProc(void* param);
     void RenderLoop();
 
-    // Settings panel and control bar. These run on the window thread.
+    // Settings panel, settings button and toasts. These run on the window thread.
     void OpenPanel();
     void ClosePanel();
     void TogglePanel();
     void BuildPanelRows();
     void RefreshPanel();  // rebuilds the rows if the panel is open
+    void SelectTab(int tab);
     void OnPanelRowClick(size_t row);
     void HandleSettingsCommand(UINT command);
-    void ShowBar(UINT hideAfterMs);
-    void HideBar();
-    void StartFade();
+    void AssignHotkey(int action, const Hotkey& key);
+    void OnKeyCapture(UINT vk);
+    void UpdateSystemMenu();
+    void ShowToast(const std::wstring& text, UINT ms = 3000);
     void OnMouseMove(int x, int y);
     void OnMouseLeave();
-    bool OnClick(int x, int y);  // true if the click hit the bar or the panel
+    bool OnClick(int x, int y);  // true if the click hit the button or the panel
     void OnMouseWheel(int delta);
-    void SyncBarState();
     void SetVideoMessage(const std::wstring& title, const std::wstring& body);
     void RefreshVideoMessage();
+    void WatchCapture();
+    void CheckSetup(double inputFps);
     void PushOverlay();
     OverlayLayout CurrentLayout() const;
 
@@ -96,6 +101,16 @@ private:
     void ToggleFullscreen();
     void ShowError(const std::wstring& text);
 
+    bool OnKeyDown(UINT vk, LPARAM lp);
+    std::wstring KeyText(HotkeyAction action) const;  // "" if the action has no key
+    void RunHotkey(HotkeyAction action);
+    void TakeScreenshot();
+    void ToggleRecording();
+    void StartRecording();
+    void StopRecording();
+    void PickSaveFolder();
+    std::wstring RecordingFolderText();
+
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 
@@ -103,13 +118,20 @@ private:
     Options saved_;
     HWND hwnd_ = nullptr;
     bool quitPosted_ = false;
+    bool lastRunCrashed_ = false;  // told on screen once the window shows
 
     Renderer renderer_;
+    Recorder recorder_;           // before capture_ and audio_, which hand it frames
+    bool pausedByMinimize_ = false;
     VideoCapture capture_;
     AudioPassthrough audio_;
+    ScreenshotSaver screenshot_;
+    std::wstring saveNote_;       // shown with the next "saved" message
     std::wstring videoName_;
     VideoDevice video_;
     bool captureRunning_ = false;
+    bool restarting_ = false;     // RestartDevices is running
+    bool restartPosted_ = false;  // a restart message is waiting
 
     // What the settings panel listed when it was last opened.
     std::vector<VideoDevice> menuVideoDevices_;
@@ -124,10 +146,17 @@ private:
     UINT expanded_ = 0;           // which list in the panel is open (0 = none)
     POINT lastMouse_ = {-1, -1};
     bool trackingMouse_ = false;  // asked Windows for WM_MOUSELEAVE
-    bool lastClickUsed_ = false;  // the last click hit the bar or the panel
-    LONGLONG fadeUntil_ = 0;
+    bool lastClickUsed_ = false;  // the last click hit the button or the panel
+    bool panelJustOpened_ = false;  // the last click opened the panel with the button
+    bool cursorHidden_ = false;   // fullscreen: the pointer is hidden until the mouse moves
+    int capturingKey_ = -1;       // the hotkey row waiting for a new key, or -1
     std::atomic<bool> videoFlowing_{false};  // frames arrive, so each one redraws
     LONGLONG captureStartQpc_ = 0;
+    LONGLONG lastReopenQpc_ = 0;  // when WatchCapture last opened the card again
+    int reopenCount_ = 0;         // tries since the last frame
+    bool formatWarned_ = false;   // the format note was checked for this capture
+    bool fpsWarned_ = false;      // the low frame rate note was shown
+    int lowFpsSeconds_ = 0;       // seconds in a row with too few frames
 
     bool fullscreen_ = false;
     WINDOWPLACEMENT windowedPlacement_ = {sizeof(WINDOWPLACEMENT)};
@@ -138,6 +167,7 @@ private:
     HANDLE stopEvent_ = nullptr;  // manual reset: the render thread should exit
     HANDLE wakeEvent_ = nullptr;  // auto reset: resize and redraw
     std::atomic<uint64_t> framesOverwritten_{0};
+    std::atomic<bool> justInTime_{false};  // with vsync: present just before the refresh
 
     // Delay stats, filled by the render thread.
     LARGE_INTEGER qpcFrequency_ = {};

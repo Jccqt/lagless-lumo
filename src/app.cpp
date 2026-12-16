@@ -1,15 +1,26 @@
 #include "app.h"
 
 #include <avrt.h>
+#include <dwmapi.h>
 #include <mfapi.h>
+#include <shlobj.h>
+#include <shobjidl.h>
 #include <windowsx.h>
 
 #include <algorithm>
 #include <cstdio>
+#include <iterator>
+#include <memory>
 
+#include "crash_report.h"
+#include "paths.h"
 #include "log.h"
 #include "resource.h"
 #include "settings.h"
+
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
 
 namespace lumo {
 namespace {
@@ -32,14 +43,50 @@ enum : UINT {
     kCmdFullscreen,
     kCmdStartFullscreen,
     kCmdReset,
+    kCmdJustInTime,
     kCmdExpandDevice = 5000,  // open or close a list in the panel
     kCmdExpandFormat,
     kCmdExpandSound,
+    kCmdExpandPreset,
+    kCmdExpandLast = kCmdExpandSound + 10,  // room for more lists
+    kCmdKey = 6000,           // + hotkey action: wait for a new key
+    kCmdResetKeys = 6100,
+    kCmdPresetNone = 7000,
+    kCmdPreset = 7001,        // + preset position
+    kCmdScreenshot = 8000,
+    kCmdRecord,
+    kCmdMinimizePause,
+    kCmdMinimizeKeep,
+    kCmdPickFolder,
+    kCmdDefaultFolder,
 };
 
-enum : UINT_PTR { kTimerTitle = 1, kTimerHideBar = 2, kTimerFade = 3 };
+// Game presets: a quick way to pick vsync for a game. Fast games keep vsync
+// off for the lowest delay; slower games turn it on to stop tearing.
+struct GamePreset {
+    const wchar_t* name;
+    bool vsync;
+};
+const GamePreset kPresets[] = {
+    {L"Mario Kart 8 Deluxe", false},
+    {L"Super Smash Bros. Ultimate", false},
+    {L"Splatoon 3", false},
+    {L"Zelda: Breath of the Wild", true},
+    {L"Zelda: Tears of the Kingdom", true},
+    {L"Animal Crossing: New Horizons", true},
+    {L"Pokemon Scarlet and Violet", true},
+    {L"Super Mario Odyssey", true},
+};
+
+enum : UINT_PTR { kTimerTitle = 1, kTimerCursor = 2, kTimerToast = 3 };
+// Posted to the window thread. A device or format change restarts capture
+// from here, never from inside a click, so a second click during the
+// restart can not start another restart in the middle of the first.
+constexpr UINT kMsgGpuLost = WM_APP + 1;
+constexpr UINT kMsgRestart = WM_APP + 2;
+constexpr UINT kMsgSaved = WM_APP + 3;     // a screenshot or recording finished saving
 constexpr UINT kSysCmdSettings = 0x1000;  // "Settings" in the window's system menu
-constexpr UINT kBarShowMs = 2500;         // the bar hides this long after the mouse stops
+constexpr UINT kCursorHideMs = 2500;      // in fullscreen the pointer hides this long after it stops
 
 LONGLONG NowQpc() {
     LARGE_INTEGER t;
@@ -145,12 +192,19 @@ int App::Run() {
         return 1;
     }
     renderer_.SetVsync(options_.vsync);
+    justInTime_ = options_.justInTime;
     renderer_.SetFullRange(options_.fullRange);
 
     // Settings can also be opened from the window's system menu (Alt+Space).
     if (HMENU system = GetSystemMenu(hwnd_, FALSE)) {
         AppendMenuW(system, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(system, MF_STRING, kSysCmdSettings, L"Settings\tTab");
+        AppendMenuW(system, MF_STRING, kSysCmdSettings,
+                    (L"Settings\t" + KeyText(HotkeyAction::Settings)).c_str());
+    }
+
+    if (TakeLastCrash()) {
+        Log(L"The last run closed because of an error. Report: %s", CrashReportPath().c_str());
+        lastRunCrashed_ = true;
     }
 
     // If the card cannot be opened, a message says so on screen and the window
@@ -160,9 +214,19 @@ int App::Run() {
 
     ShowWindow(hwnd_, saved_.windowWidth > 0 && saved_.windowMaximized ? SW_SHOWMAXIMIZED : SW_SHOW);
     if (options_.fullscreen) ToggleFullscreen();
-    SyncBarState();
-    ShowBar(4000);  // shown briefly at start, so the controls are easy to find
+    ui_.fullscreen = fullscreen_;
+    PushOverlay();
+    if (lastRunCrashed_) {
+        ShowToast(L"Lagless Lumo closed because of an error last time. A report is in "
+                  L"lagless-lumo-crash.txt next to the app.",
+                  10000);
+    } else if (fullscreen_ && !KeyText(HotkeyAction::Settings).empty()) {
+        ShowToast(L"Press " + KeyText(HotkeyAction::Settings) + L" for settings. Esc leaves fullscreen.",
+                  4000);
+    }
 
+    screenshot_.Start(hwnd_, kMsgSaved);
+    audio_.SetRecorder(&recorder_);
     if (!StartRenderThread()) {
         ShowError(L"Could not start the render thread.");
         return 1;
@@ -180,9 +244,12 @@ int App::Run() {
     }
 
     KillTimer(hwnd_, kTimerTitle);
-    KillTimer(hwnd_, kTimerHideBar);
-    KillTimer(hwnd_, kTimerFade);
+    KillTimer(hwnd_, kTimerCursor);
+    KillTimer(hwnd_, kTimerToast);
+    if (recorder_.Recording()) Log(L"Closing while recording: finishing the file first.");
+    recorder_.Stop();  // a recording in progress is finished and saved
     StopRenderThread();
+    screenshot_.Stop();
     SaveWindowPlacement();
     StopDevices();
     return 0;
@@ -299,6 +366,11 @@ bool App::StartDevices() {
     }
     captureRunning_ = true;
     captureStartQpc_ = NowQpc();
+    lastReopenQpc_ = 0;
+    reopenCount_ = 0;
+    formatWarned_ = false;
+    fpsWarned_ = false;
+    lowFpsSeconds_ = 0;
     StartAudio();
     return true;
 }
@@ -328,13 +400,23 @@ void App::StopDevices() {
 // Reopens the capture card with the current options, for example after a
 // different device or format was picked in the settings menu.
 void App::RestartDevices() {
+    if (restarting_) return;
+    restarting_ = true;
     StopRenderThread();
     const bool muted = audio_.Muted();
     StopDevices();
     StartDevices();  // shows its own error; the window stays open either way
     audio_.SetMuted(muted);
     StartRenderThread();
+    restarting_ = false;
     UpdateTitle();
+    RefreshPanel();
+}
+
+void App::RequestRestart() {
+    if (restartPosted_) return;
+    restartPosted_ = true;
+    PostMessageW(hwnd_, kMsgRestart, 0, 0);
 }
 
 bool App::StartRenderThread() {
@@ -345,18 +427,30 @@ bool App::StartRenderThread() {
 }
 
 void App::StopRenderThread() {
-    if (!renderThread_) return;
+    // A local copy: nothing that runs while waiting may swap the handle out.
+    const HANDLE thread = renderThread_;
+    if (!thread) return;
     SetEvent(stopEvent_);
     // Keep handling window messages while waiting: Windows may need this
-    // thread to answer the render thread's swap chain calls.
+    // thread to answer the render thread's swap chain calls. Clicks and keys
+    // that arrive meanwhile are dropped, so none of them can start work
+    // that needs the render thread (such as a second restart).
     for (;;) {
-        DWORD r = MsgWaitForMultipleObjects(1, &renderThread_, FALSE, 5000, QS_ALLINPUT);
+        DWORD r = MsgWaitForMultipleObjects(1, &thread, FALSE, 5000, QS_ALLINPUT);
         if (r == WAIT_OBJECT_0) break;
         if (r == WAIT_OBJECT_0 + 1) {
             MSG msg;
             while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
                 if (msg.message == WM_QUIT) {
                     quitPosted_ = true;
+                    continue;
+                }
+                const bool input = (msg.message >= WM_KEYFIRST && msg.message <= WM_KEYLAST) ||
+                                   (msg.message >= WM_MOUSEFIRST && msg.message <= WM_MOUSELAST);
+                if (input) continue;
+                if (msg.message == kMsgRestart) {  // handled once this wait is over
+                    restartPosted_ = false;
+                    RequestRestart();
                     continue;
                 }
                 TranslateMessage(&msg);
@@ -367,7 +461,7 @@ void App::StopRenderThread() {
         Log(L"The render thread did not stop in time.");
         break;
     }
-    CloseHandle(renderThread_);
+    CloseHandle(thread);
     renderThread_ = nullptr;
 }
 
@@ -397,9 +491,28 @@ void App::RenderLoop() {
 
     bool swapReady = false;
     bool redraw = true;
+
+    // "Present just before refresh": with vsync on, a ready frame is held
+    // until a small margin before the next screen refresh, so a newer frame
+    // that arrives in the meantime can still take its place. The margin grows
+    // when a frame misses its refresh and slowly shrinks while none do.
+    HANDLE holdTimer = CreateWaitableTimerExW(nullptr, nullptr,
+                                              CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                              TIMER_ALL_ACCESS);
+    if (!holdTimer) holdTimer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+    bool holding = false;
+    LONGLONG holdUntil = 0, holdVblank = 0, holdPeriod = 0;
+    double marginMs = 2.0;
+    int goodFrames = 0;
+    auto stopHolding = [&] {
+        if (holding && holdTimer) CancelWaitableTimer(holdTimer);
+        holding = false;
+    };
     bool pending = false;
     LONGLONG arrival = 0, taken = 0, uploaded = 0;
     Microsoft::WRL::ComPtr<IMFSample> retired;  // released at the end of each pass
+    FrameFormat retiredFormat;
+    LONGLONG retiredArrival = 0;
 
     // With vsync on, a shown frame's stats wait here until Windows says when
     // it reached the screen, which is after the next screen refresh.
@@ -409,6 +522,8 @@ void App::RenderLoop() {
         UINT presentId = 0;
         LONGLONG presentEnd = 0;
         int tries = 0;
+        LONGLONG vblank = 0;  // the refresh a held frame aimed for, or 0
+        LONGLONG period = 0;
     } screenWait;
     auto addStats = [&](const double stages[kStageCount], bool screenKnown) {
         std::lock_guard<std::mutex> lock(statsMutex_);
@@ -425,6 +540,19 @@ void App::RenderLoop() {
         if (known) {
             screenWait.stages[kStageScreen] =
                 std::max(0.0, static_cast<double>(shown - screenWait.presentEnd) * toMs);
+            if (screenWait.vblank != 0) {
+                const double periodMs = screenWait.period * toMs;
+                if (shown > screenWait.vblank + screenWait.period / 2) {
+                    // Missed the refresh it aimed for: hold less next time.
+                    marginMs = std::min(marginMs + 0.5, periodMs / 2.0);
+                    goodFrames = 0;
+                    Log(L"Present timing: a frame missed its refresh; margin now %.1f ms.",
+                        marginMs);
+                } else if (++goodFrames >= 120) {
+                    marginMs = std::max(0.5, marginMs - 0.1);
+                    goodFrames = 0;
+                }
+            }
         }
         addStats(screenWait.stages, known);
         screenWait.active = false;
@@ -449,7 +577,7 @@ void App::RenderLoop() {
     renderer_.Resize();
 
     for (;;) {
-        HANDLE handles[4];
+        HANDLE handles[5];
         DWORD count = 0;
         handles[count++] = stopEvent_;
         handles[count++] = wakeEvent_;
@@ -457,6 +585,7 @@ void App::RenderLoop() {
         if (frameEvent) handles[count++] = frameEvent;
         const DWORD swapIndex = (!swapReady && swapEvent) ? count : MAXDWORD;
         if (swapIndex != MAXDWORD) handles[count++] = swapEvent;
+        if (holding) handles[count++] = holdTimer;
 
         const DWORD r = WaitForMultipleObjects(count, handles, FALSE, INFINITE);
         if (r == WAIT_FAILED) {
@@ -501,16 +630,54 @@ void App::RenderLoop() {
                 // Foundation waits until after it is shown, so that work never
                 // sits between the copy and the present.
                 retired = std::move(frame.sample);
+                retiredFormat = frame.format;
+                retiredArrival = frame.arrivalQpc;
             }
         }
 
-        if (swapReady && (pending || redraw)) {
+        bool presentNow = swapReady && (pending || redraw);
+        if (holding && (!pending || !renderer_.Vsync() || !justInTime_)) stopHolding();
+        if (presentNow && pending && !holding && holdTimer && renderer_.Vsync() && justInTime_) {
+            holdVblank = 0;
+            DWM_TIMING_INFO info = {};
+            info.cbSize = sizeof(info);
+            if (SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &info)) &&
+                info.qpcRefreshPeriod > 0 && info.qpcVBlank > 0) {
+                LARGE_INTEGER now;
+                QueryPerformanceCounter(&now);
+                const LONGLONG period = static_cast<LONGLONG>(info.qpcRefreshPeriod);
+                const LONGLONG margin =
+                    static_cast<LONGLONG>(marginMs * static_cast<double>(qpcFrequency_.QuadPart) / 1000.0);
+                LONGLONG next = static_cast<LONGLONG>(info.qpcVBlank);
+                if (next <= now.QuadPart) next += ((now.QuadPart - next) / period + 1) * period;
+                if (next - margin > now.QuadPart) {
+                    LARGE_INTEGER due;
+                    due.QuadPart = -std::max<LONGLONG>(
+                        1, (next - margin - now.QuadPart) * 10000000 / qpcFrequency_.QuadPart);
+                    if (SetWaitableTimer(holdTimer, &due, 0, nullptr, nullptr, FALSE)) {
+                        holding = true;
+                        holdUntil = next - margin;
+                        holdVblank = next;
+                        holdPeriod = period;
+                    }
+                }
+            }
+        }
+        if (holding) {
+            LARGE_INTEGER now;
+            QueryPerformanceCounter(&now);
+            if (now.QuadPart + qpcFrequency_.QuadPart / 10000 >= holdUntil) {  // within 0.1 ms
+                holding = false;
+            } else {
+                presentNow = false;  // keep waiting; a newer frame may still come
+            }
+        }
+
+        if (presentNow) {
             LARGE_INTEGER start, end;
             QueryPerformanceCounter(&start);
-            const float barOpacity =
-                BarOpacity(overlay, start.QuadPart, qpcFrequency_.QuadPart);
-            if (!renderer_.Present(&overlay, barOpacity)) {
-                PostMessageW(hwnd_, WM_APP + 1, 0, 0);  // tell the window thread
+            if (!renderer_.Present(&overlay)) {
+                PostMessageW(hwnd_, kMsgGpuLost, 0, 0);  // tell the window thread
                 break;
             }
             QueryPerformanceCounter(&end);
@@ -526,6 +693,8 @@ void App::RenderLoop() {
                     screenWait.presentId = renderer_.LastPresentId();
                     screenWait.presentEnd = end.QuadPart;
                     screenWait.tries = 0;
+                    screenWait.vblank = holdVblank;
+                    screenWait.period = holdPeriod;
                 } else {
                     resolveScreenWait(true);
                     addStats(stages, true);
@@ -534,22 +703,41 @@ void App::RenderLoop() {
             swapReady = false;
             pending = false;
             redraw = false;
+            holdVblank = 0;
+        }
+        // A screenshot gets the frame just taken; the copy happens on its own thread.
+        if (retired && screenshot_.Wanted()) screenshot_.Offer(retired.Get(), retiredFormat);
+        // So does the recorder, which never makes this thread wait.
+        if (retired && recorder_.Recording()) {
+            recorder_.PushVideo(retired.Get(), retiredFormat, retiredArrival);
         }
         retired.Reset();
         // Changes made while video plays show with the next frame. Copying
         // them here keeps that work out of the way of the frame itself.
         refreshOverlay();
     }
+    if (holdTimer) CloseHandle(holdTimer);
 }
 
-// ---- Settings panel and control bar ------------------------------------------
+// ---- Settings panel, settings button and toasts ------------------------------
 
-// Builds the panel's rows from the current settings. Lists of devices are
-// read when the panel opens, so this is quick enough to run on every click.
+namespace {
+
+enum PanelTab { kTabVideo, kTabSound, kTabDisplay, kTabRecord, kTabKeys, kTabCount };
+const wchar_t* const kTabNames[kTabCount] = {L"Video", L"Sound", L"Display", L"Recording",
+                                             L"Hotkeys"};
+
+}  // namespace
+
+// Builds the open tab's rows from the current settings. Lists of devices
+// are read when the panel opens, so this is quick enough to run on every
+// click. The most used settings come first in each tab.
 void App::BuildPanelRows() {
     using Kind = PanelRow::Kind;
     std::vector<PanelRow>& rows = ui_.rows;
     rows.clear();
+    ui_.tabs.assign(std::begin(kTabNames), std::end(kTabNames));
+    ui_.tab = std::clamp(ui_.tab, 0, kTabCount - 1);
     auto add = [&](Kind kind, std::wstring label, std::wstring value = L"", bool on = false,
                    UINT command = 0, bool enabled = true) {
         PanelRow row;
@@ -562,72 +750,141 @@ void App::BuildPanelRows() {
         rows.push_back(std::move(row));
     };
 
-    // Video
-    add(Kind::Section, L"VIDEO");
-    add(Kind::Choice, L"Device", captureRunning_ ? videoName_ : L"None",
-        expanded_ == kCmdExpandDevice, kCmdExpandDevice);
-    if (expanded_ == kCmdExpandDevice) {
-        for (size_t i = 0; i < menuVideoDevices_.size() && i < 999; ++i) {
-            const VideoDevice& d = menuVideoDevices_[i];
-            add(Kind::Option, d.name, L"", captureRunning_ && d.index == video_.index,
-                kCmdDevice + static_cast<UINT>(i));
+    switch (ui_.tab) {
+        case kTabVideo: {
+            add(Kind::Choice, L"Device", captureRunning_ ? videoName_ : L"None",
+                expanded_ == kCmdExpandDevice, kCmdExpandDevice);
+            if (expanded_ == kCmdExpandDevice) {
+                for (size_t i = 0; i < menuVideoDevices_.size() && i < 999; ++i) {
+                    const VideoDevice& d = menuVideoDevices_[i];
+                    add(Kind::Option, d.name, L"", captureRunning_ && d.index == video_.index,
+                        kCmdDevice + static_cast<UINT>(i));
+                }
+                if (menuVideoDevices_.empty()) {
+                    add(Kind::Option, L"No devices found", L"", false, 0, false);
+                }
+            }
+
+            const bool automatic = options_.format == PixelFormat::Auto &&
+                                   options_.width == kDefaultWidth &&
+                                   options_.height == kDefaultHeight && options_.fps == kDefaultFps;
+            std::wstring formatValue = automatic ? L"Automatic" : L"Custom";
+            if (captureRunning_) formatValue += L" · " + FormatShort(capture_.NativeFormat());
+            add(Kind::Choice, L"Format", formatValue, expanded_ == kCmdExpandFormat,
+                kCmdExpandFormat, captureRunning_);
+            menuFormats_.clear();
+            if (expanded_ == kCmdExpandFormat && captureRunning_) {
+                add(Kind::Option, L"Automatic (1080p60, uncompressed)", L"", automatic,
+                    kCmdFormatAuto);
+                for (const VideoFormat& f : capture_.Formats()) {
+                    PixelFormat pf;
+                    if (!ToPixelFormat(f.subtype, pf) || menuFormats_.size() >= 998) continue;
+                    bool duplicate = false;
+                    for (const auto& seen : menuFormats_) duplicate = duplicate || SameFormat(seen, f);
+                    if (duplicate) continue;
+                    add(Kind::Option, FormatLabel(f), L"",
+                        !automatic && SameFormat(f, capture_.NativeFormat()),
+                        kCmdFormat + static_cast<UINT>(menuFormats_.size()));
+                    menuFormats_.push_back(f);
+                }
+            }
+            add(Kind::Toggle, L"Full color range (PC)", KeyText(HotkeyAction::ColorRange),
+                renderer_.FullRange(), kCmdFullRange);
+            add(Kind::Note, L"NV12 or YUY2 at 60 fps gives the lowest delay.");
+            break;
         }
-        if (menuVideoDevices_.empty()) add(Kind::Option, L"No devices found", L"", false, 0, false);
-    }
-
-    const bool automatic = options_.format == PixelFormat::Auto &&
-                           options_.width == kDefaultWidth && options_.height == kDefaultHeight &&
-                           options_.fps == kDefaultFps;
-    std::wstring formatValue = automatic ? L"Automatic" : L"Custom";
-    if (captureRunning_) formatValue += L" · " + FormatShort(capture_.NativeFormat());
-    add(Kind::Choice, L"Format", formatValue, expanded_ == kCmdExpandFormat, kCmdExpandFormat,
-        captureRunning_);
-    menuFormats_.clear();
-    if (expanded_ == kCmdExpandFormat && captureRunning_) {
-        add(Kind::Option, L"Automatic (1080p60, uncompressed)", L"", automatic, kCmdFormatAuto);
-        for (const VideoFormat& f : capture_.Formats()) {
-            PixelFormat pf;
-            if (!ToPixelFormat(f.subtype, pf) || menuFormats_.size() >= 998) continue;
-            bool duplicate = false;
-            for (const auto& seen : menuFormats_) duplicate = duplicate || SameFormat(seen, f);
-            if (duplicate) continue;
-            add(Kind::Option, FormatLabel(f), L"",
-                !automatic && SameFormat(f, capture_.NativeFormat()),
-                kCmdFormat + static_cast<UINT>(menuFormats_.size()));
-            menuFormats_.push_back(f);
+        case kTabSound: {
+            add(Kind::Toggle, L"Play sound", L"", options_.audio, kCmdSound);
+            add(Kind::Toggle, L"Mute", KeyText(HotkeyAction::Mute), audio_.Muted(), kCmdMute,
+                audio_.Running());
+            std::wstring input =
+                options_.audioDeviceName.empty() ? L"Automatic" : options_.audioDeviceName;
+            add(Kind::Choice, L"Sound input", input, expanded_ == kCmdExpandSound,
+                kCmdExpandSound);
+            if (expanded_ == kCmdExpandSound) {
+                add(Kind::Option, L"Automatic (the card's own input)", L"",
+                    options_.audioDeviceName.empty(), kCmdSoundAuto);
+                for (size_t i = 0; i < menuAudioDevices_.size() && i < 899; ++i) {
+                    const AudioDevice& a = menuAudioDevices_[i];
+                    add(Kind::Option, a.name, L"", a.name == options_.audioDeviceName,
+                        kCmdSoundInput + static_cast<UINT>(i));
+                }
+            }
+            break;
         }
-    }
-
-    // Sound
-    add(Kind::Section, L"SOUND");
-    add(Kind::Toggle, L"Play sound", L"", options_.audio, kCmdSound);
-    add(Kind::Toggle, L"Mute", L"M", audio_.Muted(), kCmdMute, audio_.Running());
-    std::wstring input = options_.audioDeviceName.empty() ? L"Automatic" : options_.audioDeviceName;
-    add(Kind::Choice, L"Sound input", input, expanded_ == kCmdExpandSound, kCmdExpandSound);
-    if (expanded_ == kCmdExpandSound) {
-        add(Kind::Option, L"Automatic (the card's own input)", L"",
-            options_.audioDeviceName.empty(), kCmdSoundAuto);
-        for (size_t i = 0; i < menuAudioDevices_.size() && i < 899; ++i) {
-            const AudioDevice& a = menuAudioDevices_[i];
-            add(Kind::Option, a.name, L"", a.name == options_.audioDeviceName,
-                kCmdSoundInput + static_cast<UINT>(i));
+        case kTabDisplay: {
+            add(Kind::Choice, L"Game preset", options_.preset.empty() ? L"None" : options_.preset,
+                expanded_ == kCmdExpandPreset, kCmdExpandPreset);
+            if (expanded_ == kCmdExpandPreset) {
+                add(Kind::Option, L"None (set vsync yourself)", L"", options_.preset.empty(),
+                    kCmdPresetNone);
+                for (size_t i = 0; i < std::size(kPresets); ++i) {
+                    add(Kind::Option,
+                        std::wstring(kPresets[i].name) +
+                            (kPresets[i].vsync ? L"  ·  vsync on" : L"  ·  vsync off"),
+                        L"", options_.preset == kPresets[i].name, kCmdPreset + static_cast<UINT>(i));
+                }
+            }
+            add(Kind::Toggle, L"Vsync (adds up to 1 refresh)", KeyText(HotkeyAction::Vsync),
+                renderer_.Vsync(), kCmdVsync);
+            add(Kind::Toggle, L"Present just before refresh (vsync only)", L"",
+                options_.justInTime, kCmdJustInTime, renderer_.Vsync());
+            add(Kind::Toggle, L"Fullscreen", KeyText(HotkeyAction::Fullscreen), fullscreen_,
+                kCmdFullscreen);
+            add(Kind::Toggle, L"Start in fullscreen", L"", options_.fullscreen,
+                kCmdStartFullscreen);
+            add(Kind::Toggle, L"Stats in the title bar", KeyText(HotkeyAction::Stats),
+                options_.showStats, kCmdShowStats);
+            add(Kind::Section, L"");
+            add(Kind::Danger, L"Reset all settings", L"", false, kCmdReset);
+            break;
         }
+        case kTabRecord: {
+            if (recorder_.Recording()) {
+                const int secs = static_cast<int>(recorder_.Seconds());
+                wchar_t label[64];
+                _snwprintf_s(label, _countof(label), _TRUNCATE, L"Stop recording (%d:%02d%s)",
+                             secs / 60, secs % 60, recorder_.Paused() ? L", paused" : L"");
+                add(Kind::Action, label, KeyText(HotkeyAction::Record), false, kCmdRecord);
+            } else {
+                add(Kind::Action, L"Start recording", KeyText(HotkeyAction::Record), false,
+                    kCmdRecord, videoFlowing_.load());
+            }
+            add(Kind::Action, L"Take a screenshot", KeyText(HotkeyAction::Screenshot), false,
+                kCmdScreenshot, videoFlowing_.load());
+            add(Kind::Section, L"When the window is minimized");
+            add(Kind::Option, L"Pause the recording", L"", !options_.recordWhenMinimized,
+                kCmdMinimizePause);
+            add(Kind::Option, L"Keep recording", L"", options_.recordWhenMinimized,
+                kCmdMinimizeKeep);
+            add(Kind::Section, L"Save folder");
+            add(Kind::Note, RecordingFolderText());
+            add(Kind::Action, L"Change folder...", L"", false, kCmdPickFolder,
+                !recorder_.Recording());
+            if (!options_.saveFolder.empty()) {
+                add(Kind::Action, L"Use the default folder", L"", false, kCmdDefaultFolder,
+                    !recorder_.Recording());
+            }
+            add(Kind::Note, L"Videos are MP4 files and screenshots are PNG files,");
+            add(Kind::Note, L"named with the date and time.");
+            break;
+        }
+        case kTabKeys: {
+            for (int i = 0; i < kHotkeyCount; ++i) {
+                const auto action = static_cast<HotkeyAction>(i);
+                add(Kind::Key, HotkeyLabel(action), HotkeyText(options_.keys[static_cast<size_t>(i)]),
+                    capturingKey_ == i, kCmdKey + static_cast<UINT>(i));
+            }
+            add(Kind::Note, L"Click a key, then press the new one.");
+            add(Kind::Note, L"Backspace clears it. Esc cancels.");
+            add(Kind::Note, L"Always on: Esc closes settings or leaves fullscreen;");
+            add(Kind::Note, L"Alt+Enter or a double-click switches fullscreen.");
+            add(Kind::Action, L"Reset hotkeys to defaults", L"", false, kCmdResetKeys);
+            break;
+        }
+        default:
+            break;
     }
-
-    // Display
-    add(Kind::Section, L"DISPLAY");
-    add(Kind::Toggle, L"Fullscreen", L"F11", fullscreen_, kCmdFullscreen);
-    add(Kind::Toggle, L"Start in fullscreen", L"", options_.fullscreen, kCmdStartFullscreen);
-    add(Kind::Toggle, L"Vsync (adds up to 1 refresh)", L"V", renderer_.Vsync(), kCmdVsync);
-    add(Kind::Toggle, L"Full color range (PC)", L"R", renderer_.FullRange(), kCmdFullRange);
-
-    // Stats
-    add(Kind::Section, L"STATS");
-    add(Kind::Toggle, L"Stats in the title bar", L"I", options_.showStats, kCmdShowStats);
-
-    add(Kind::Section, L"");
-    add(Kind::Action, L"Reset all settings", L"", false, kCmdReset);
-    add(Kind::Note, L"Tab or Esc closes this panel.");
     add(Kind::Note, L"Every setting is explained in SETTINGS.md.");
 
     // Keep the scroll position inside the new list.
@@ -635,13 +892,13 @@ void App::BuildPanelRows() {
     GetClientRect(hwnd_, &rc);
     const OverlayLayout layout =
         LayoutOverlay(static_cast<float>(rc.right), static_cast<float>(rc.bottom),
-                      WindowScale(hwnd_), rows, 0.0f);
+                      WindowScale(hwnd_), ui_.tabs.size(), rows, 0.0f);
     ui_.scroll = std::clamp(ui_.scroll, 0.0f, layout.MaxScroll());
     if (ui_.hoverRow >= static_cast<int>(rows.size())) ui_.hoverRow = -1;
 }
 
 void App::RefreshPanel() {
-    SyncBarState();
+    ui_.fullscreen = fullscreen_;
     if (ui_.panelOpen) BuildPanelRows();
     PushOverlay();
 }
@@ -650,13 +907,13 @@ void App::OpenPanel() {
     menuVideoDevices_ = EnumerateVideoDevices();
     menuAudioDevices_ = EnumerateAudioCaptureDevices();
     expanded_ = 0;
+    capturingKey_ = -1;
     ui_.scroll = 0.0f;
     ui_.hoverRow = -1;
+    ui_.hoverTab = -1;
     ui_.hoverClose = false;
+    ui_.hoverButton = false;
     ui_.panelOpen = true;
-    ui_.barVisible = false;  // the panel has everything the bar has
-    KillTimer(hwnd_, kTimerHideBar);
-    SyncBarState();
     BuildPanelRows();
     PushOverlay();
     SetCursor(LoadCursorW(nullptr, IDC_ARROW));
@@ -666,8 +923,10 @@ void App::ClosePanel() {
     if (!ui_.panelOpen) return;
     ui_.panelOpen = false;
     ui_.hoverRow = -1;
+    ui_.hoverTab = -1;
     ui_.hoverClose = false;
     expanded_ = 0;
+    capturingKey_ = -1;
     PushOverlay();
 }
 
@@ -676,12 +935,30 @@ void App::TogglePanel() {
     else OpenPanel();
 }
 
+void App::SelectTab(int tab) {
+    if (tab == ui_.tab) return;
+    ui_.tab = tab;
+    ui_.scroll = 0.0f;
+    ui_.hoverRow = -1;
+    expanded_ = 0;
+    capturingKey_ = -1;
+    BuildPanelRows();
+    PushOverlay();
+}
+
 void App::OnPanelRowClick(size_t index) {
     if (index >= ui_.rows.size()) return;
     const PanelRow row = ui_.rows[index];  // a copy: the rows are rebuilt below
     if (!row.enabled || row.command == 0) return;
-    if (row.command >= kCmdExpandDevice && row.command <= kCmdExpandSound) {
+    if (row.command >= kCmdExpandDevice && row.command <= kCmdExpandLast) {
         expanded_ = expanded_ == row.command ? 0 : row.command;
+        BuildPanelRows();
+        PushOverlay();
+        return;
+    }
+    if (row.command >= kCmdKey && row.command < kCmdKey + kHotkeyCount) {
+        const int action = static_cast<int>(row.command - kCmdKey);
+        capturingKey_ = capturingKey_ == action ? -1 : action;
         BuildPanelRows();
         PushOverlay();
         return;
@@ -691,86 +968,120 @@ void App::OnPanelRowClick(size_t index) {
     RefreshPanel();
 }
 
-// Shows the control bar and hides it after hideAfterMs without mouse moves.
-void App::ShowBar(UINT hideAfterMs) {
-    if (ui_.panelOpen) return;
-    SetTimer(hwnd_, kTimerHideBar, hideAfterMs, nullptr);
-    if (ui_.barVisible) return;
-    ui_.barVisible = true;
-    ui_.barChangedQpc = NowQpc();
-    SyncBarState();
-    StartFade();
+// Gives an action a new key. A key another action had moves over, and that
+// action gets this one's old key, so no two actions ever share a key.
+void App::AssignHotkey(int action, const Hotkey& key) {
+    const size_t a = static_cast<size_t>(action);
+    const Hotkey old = options_.keys[a];
+    std::wstring swapped;
+    if (!key.Empty()) {
+        for (size_t i = 0; i < options_.keys.size(); ++i) {
+            if (i != a && options_.keys[i] == key) {
+                options_.keys[i] = old;
+                swapped = HotkeyText(key) + L" was on \"" +
+                          HotkeyLabel(static_cast<HotkeyAction>(i)) + L"\", which now has " +
+                          HotkeyText(old) + L".";
+            }
+        }
+    }
+    options_.keys[a] = key;
+    saved_.keys = options_.keys;
+    SaveSettings(saved_);
+    Log(L"Hotkey for \"%s\": %s.", HotkeyLabel(static_cast<HotkeyAction>(action)),
+        HotkeyText(key).c_str());
+    if (!swapped.empty()) ShowToast(swapped, 5000);
+    UpdateSystemMenu();
+}
+
+// While a hotkey row waits for a key, the next key press goes here.
+void App::OnKeyCapture(UINT vk) {
+    if (vk == VK_ESCAPE) {
+        capturingKey_ = -1;
+    } else if (vk == VK_BACK || vk == VK_DELETE) {
+        AssignHotkey(capturingKey_, Hotkey{});
+        capturingKey_ = -1;
+    } else {
+        const Hotkey key = HotkeyFromKeyDown(vk);
+        if (vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU || vk == VK_LSHIFT ||
+            vk == VK_RSHIFT || vk == VK_LCONTROL || vk == VK_RCONTROL || vk == VK_LMENU ||
+            vk == VK_RMENU) {
+            return;  // a modifier on its own: wait for the rest of the combination
+        }
+        if (IsReservedHotkey(key)) {
+            ShowToast(HotkeyText(key) + L" is kept for Windows or the app. Pick another key.");
+            return;
+        }
+        AssignHotkey(capturingKey_, key);
+        capturingKey_ = -1;
+    }
+    BuildPanelRows();
     PushOverlay();
 }
 
-void App::HideBar() {
-    KillTimer(hwnd_, kTimerHideBar);
-    if (!ui_.barVisible) return;
-    ui_.barVisible = false;
-    ui_.barChangedQpc = NowQpc();
-    ui_.hoverButton = -1;
-    StartFade();
-    PushOverlay();
-    if (fullscreen_) {
-        POINT pt;
-        RECT rc;
-        GetCursorPos(&pt);
-        ScreenToClient(hwnd_, &pt);
-        GetClientRect(hwnd_, &rc);
-        if (PtInRect(&rc, pt)) SetCursor(nullptr);  // no mouse pointer over the game
+void App::UpdateSystemMenu() {
+    if (HMENU system = GetSystemMenu(hwnd_, FALSE)) {
+        const std::wstring key = KeyText(HotkeyAction::Settings);
+        const std::wstring text = key.empty() ? L"Settings" : L"Settings\t" + key;
+        ModifyMenuW(system, kSysCmdSettings, MF_BYCOMMAND | MF_STRING, kSysCmdSettings,
+                    text.c_str());
     }
 }
 
-// While video plays, every new frame redraws the fade. Without video, a
-// short timer wakes the render thread instead.
-void App::StartFade() {
-    if (videoFlowing_.load()) return;
-    fadeUntil_ = NowQpc() + qpcFrequency_.QuadPart * 3 / 10;  // 300 ms
-    SetTimer(hwnd_, kTimerFade, 15, nullptr);
+void App::ShowToast(const std::wstring& text, UINT ms) {
+    Log(L"Note: %s", text.c_str());
+    ui_.toast = text;
+    SetTimer(hwnd_, kTimerToast, ms, nullptr);
+    PushOverlay();
 }
 
 OverlayLayout App::CurrentLayout() const {
     RECT rc = {};
     GetClientRect(hwnd_, &rc);
     return LayoutOverlay(static_cast<float>(rc.right), static_cast<float>(rc.bottom),
-                         WindowScale(hwnd_), ui_.rows, ui_.scroll);
+                         WindowScale(hwnd_), ui_.panelOpen ? ui_.tabs.size() : 0, ui_.rows,
+                         ui_.scroll);
 }
 
 void App::OnMouseMove(int x, int y) {
     // Windows also sends this when nothing moved (for example after a
-    // window change), which must not wake the bar.
+    // window change), which must not count as the mouse moving.
     if (x == lastMouse_.x && y == lastMouse_.y) return;
     lastMouse_ = {x, y};
     if (!trackingMouse_) {
         TRACKMOUSEEVENT tme = {sizeof(tme), TME_LEAVE, hwnd_, 0};
         trackingMouse_ = TrackMouseEvent(&tme) != FALSE;
     }
-    if (!ui_.panelOpen) {
-        if (!ui_.barVisible) SetCursor(LoadCursorW(nullptr, IDC_ARROW));
-        ShowBar(kBarShowMs);
+    if (fullscreen_) {
+        // The mouse pointer shows while it moves and hides when it rests.
+        if (cursorHidden_) SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+        cursorHidden_ = false;
+        SetTimer(hwnd_, kTimerCursor, kCursorHideMs, nullptr);
     }
 
     const OverlayLayout layout = CurrentLayout();
     const float fx = static_cast<float>(x), fy = static_cast<float>(y);
-    int hoverButton = -1;
+    bool hoverButton = false;
     int hoverRow = -1;
+    int hoverTab = -1;
     bool hoverClose = false;
     if (ui_.panelOpen) {
         hoverClose = layout.panelClose.Contains(fx, fy);
+        for (size_t i = 0; i < layout.tabs.size(); ++i) {
+            if (layout.tabs[i].Contains(fx, fy)) hoverTab = static_cast<int>(i);
+        }
         if (layout.panelContent.Contains(fx, fy)) {
             for (size_t i = 0; i < layout.rows.size(); ++i) {
                 if (layout.rows[i].Contains(fx, fy)) hoverRow = static_cast<int>(i);
             }
         }
-    } else if (ui_.barVisible) {
-        for (int i = 0; i < kBarButtonCount; ++i) {
-            if (layout.barButtons[i].Contains(fx, fy)) hoverButton = i;
-        }
+    } else if (!fullscreen_) {
+        hoverButton = layout.settingsButton.Contains(fx, fy);
     }
-    if (hoverButton != ui_.hoverButton || hoverRow != ui_.hoverRow ||
+    if (hoverButton != ui_.hoverButton || hoverRow != ui_.hoverRow || hoverTab != ui_.hoverTab ||
         hoverClose != ui_.hoverClose) {
         ui_.hoverButton = hoverButton;
         ui_.hoverRow = hoverRow;
+        ui_.hoverTab = hoverTab;
         ui_.hoverClose = hoverClose;
         PushOverlay();
     }
@@ -779,11 +1090,13 @@ void App::OnMouseMove(int x, int y) {
 void App::OnMouseLeave() {
     trackingMouse_ = false;
     lastMouse_ = {-1, -1};
-    ui_.hoverButton = -1;
-    ui_.hoverRow = -1;
-    ui_.hoverClose = false;
-    if (ui_.barVisible) HideBar();
-    else PushOverlay();
+    if (ui_.hoverButton || ui_.hoverRow != -1 || ui_.hoverTab != -1 || ui_.hoverClose) {
+        ui_.hoverButton = false;
+        ui_.hoverRow = -1;
+        ui_.hoverTab = -1;
+        ui_.hoverClose = false;
+        PushOverlay();
+    }
 }
 
 bool App::OnClick(int x, int y) {
@@ -793,6 +1106,12 @@ bool App::OnClick(int x, int y) {
         if (layout.panelClose.Contains(fx, fy)) {
             ClosePanel();
         } else if (layout.panel.Contains(fx, fy)) {
+            for (size_t i = 0; i < layout.tabs.size(); ++i) {
+                if (layout.tabs[i].Contains(fx, fy)) {
+                    SelectTab(static_cast<int>(i));
+                    return true;
+                }
+            }
             if (layout.panelContent.Contains(fx, fy)) {
                 for (size_t i = 0; i < layout.rows.size(); ++i) {
                     if (layout.rows[i].Contains(fx, fy)) {
@@ -806,14 +1125,9 @@ bool App::OnClick(int x, int y) {
         }
         return true;
     }
-    if (ui_.barVisible && layout.bar.Contains(fx, fy)) {
-        if (layout.barButtons[kBarSettings].Contains(fx, fy)) {
-            OpenPanel();
-        } else if (layout.barButtons[kBarFullscreen].Contains(fx, fy)) {
-            ToggleFullscreen();
-        } else if (layout.barButtons[kBarMute].Contains(fx, fy)) {
-            if (audio_.Running()) ToggleMute();
-        }
+    if (!fullscreen_ && layout.settingsButton.Contains(fx, fy)) {
+        OpenPanel();
+        panelJustOpened_ = true;
         return true;
     }
     return false;
@@ -826,15 +1140,10 @@ void App::OnMouseWheel(int delta) {
     const float scroll = std::clamp(ui_.scroll - step, 0.0f, layout.MaxScroll());
     if (scroll == ui_.scroll) return;
     ui_.scroll = scroll;
-    OnMouseMove(lastMouse_.x, lastMouse_.y);  // the row under the mouse changed
+    const POINT mouse = lastMouse_;
+    lastMouse_ = {-1, -1};
+    OnMouseMove(mouse.x, mouse.y);  // the row under the mouse changed
     PushOverlay();
-}
-
-// Copies what the bar shows (mute, sound, fullscreen) from the app.
-void App::SyncBarState() {
-    ui_.muted = audio_.Muted();
-    ui_.soundAvailable = audio_.Running();
-    ui_.fullscreen = fullscreen_;
 }
 
 void App::SetVideoMessage(const std::wstring& title, const std::wstring& body) {
@@ -848,18 +1157,46 @@ void App::SetVideoMessage(const std::wstring& title, const std::wstring& body) {
 // Keeps the on-screen message in step with the capture card, once a second.
 void App::RefreshVideoMessage() {
     if (!captureRunning_) return;  // StartDevices already set the reason
-    const double seconds = static_cast<double>(NowQpc() - captureStartQpc_) /
-                           static_cast<double>(qpcFrequency_.QuadPart);
-    if (!capture_.Connected()) {
+    const LONGLONG now = NowQpc();
+    const double freq = static_cast<double>(qpcFrequency_.QuadPart);
+    const double sinceStart = static_cast<double>(now - captureStartQpc_) / freq;
+    const LONGLONG lastFrame = capture_.LastFrameQpc();
+    const double sinceFrame = lastFrame ? static_cast<double>(now - lastFrame) / freq : sinceStart;
+    const bool reopening = lastReopenQpc_ && static_cast<double>(now - lastReopenQpc_) / freq < 4.0;
+    if (!capture_.Connected() && !reopening) {
         SetVideoMessage(videoName_ + L" was disconnected",
                         L"Plug it back in. Lagless Lumo reconnects by itself.");
-    } else if (capture_.FramesCaptured() == 0 && seconds > 2.0) {
+    } else if (sinceFrame > 2.0 && sinceStart > 2.0) {
         SetVideoMessage(L"Waiting for video",
-                        L"Check the HDMI cable, and that the console is on and docked. "
-                        L"Copy-protected (HDCP) video shows as black.");
-    } else if (capture_.FramesCaptured() > 0) {
+                        L"Check the HDMI cable, and that the console is on and docked. The "
+                        L"picture comes back by itself. Copy-protected (HDCP) video shows as "
+                        L"black.");
+    } else if (lastFrame) {
         SetVideoMessage(L"", L"");
     }
+}
+
+// Some cards stay connected but stop sending frames after the signal drops
+// (a console undocked or switched off), and only start again once they are
+// opened again. If no frame has come for a few seconds, the card is opened
+// again, and again from time to time while the signal stays away.
+void App::WatchCapture() {
+    if (!captureRunning_ || restarting_) return;
+    const LONGLONG now = NowQpc();
+    const double freq = static_cast<double>(qpcFrequency_.QuadPart);
+    const LONGLONG lastFrame = capture_.LastFrameQpc();
+    if (lastFrame && lastFrame > lastReopenQpc_) reopenCount_ = 0;  // frames came back
+    if (!capture_.Connected()) return;  // the capture thread is already reconnecting
+    const LONGLONG since = std::max({lastFrame, captureStartQpc_, lastReopenQpc_});
+    const double quiet = static_cast<double>(now - since) / freq;
+    const double wait = reopenCount_ == 0 ? 3.0 : reopenCount_ < 3 ? 5.0 : 10.0;
+    if (quiet < wait) return;
+    if (reopenCount_ < 3 || reopenCount_ % 30 == 0) {
+        Log(L"No frames for %.0f s: opening the capture card again.", quiet);
+    }
+    reopenCount_++;
+    lastReopenQpc_ = now;
+    capture_.Reopen();
 }
 
 // Hands the window thread's overlay state to the render thread.
@@ -894,7 +1231,7 @@ void App::HandleSettingsCommand(UINT command) {
         saved_.deviceFromSettings = true;
         SaveSettings(saved_);
         Log(L"Settings: video device \"%s\".", d.name.c_str());
-        RestartDevices();
+        RequestRestart();
     } else if (command == kCmdFormatAuto) {
         for (Options* o : {&options_, &saved_}) {
             o->format = PixelFormat::Auto;
@@ -904,7 +1241,7 @@ void App::HandleSettingsCommand(UINT command) {
         }
         SaveSettings(saved_);
         Log(L"Settings: automatic capture format.");
-        RestartDevices();
+        RequestRestart();
     } else if (command >= kCmdFormat && command < kCmdFormat + menuFormats_.size()) {
         const VideoFormat& f = menuFormats_[command - kCmdFormat];
         for (Options* o : {&options_, &saved_}) {
@@ -915,7 +1252,7 @@ void App::HandleSettingsCommand(UINT command) {
         }
         SaveSettings(saved_);
         Log(L"Settings: capture format %s.", f.Describe().c_str());
-        RestartDevices();
+        RequestRestart();
     } else if (command == kCmdSound) {
         options_.audio = saved_.audio = !options_.audio;
         SaveSettings(saved_);
@@ -936,8 +1273,38 @@ void App::HandleSettingsCommand(UINT command) {
         audio_.Stop();
         StartAudio();
         UpdateTitle();
+    } else if (command == kCmdPresetNone) {
+        options_.preset = saved_.preset = L"";
+        SaveSettings(saved_);
+        Log(L"Settings: no game preset.");
+    } else if (command >= kCmdPreset && command < kCmdPreset + std::size(kPresets)) {
+        const GamePreset& p = kPresets[command - kCmdPreset];
+        options_.preset = saved_.preset = p.name;
+        Log(L"Settings: game preset \"%s\".", p.name);
+        SetVsync(p.vsync);  // saves the preset too
+        ShowToast(std::wstring(p.name) + (p.vsync ? L": vsync on, no tearing."
+                                                   : L": vsync off, lowest delay."));
     } else if (command == kCmdVsync) {
         SetVsync(!renderer_.Vsync());
+    } else if (command == kCmdScreenshot) {
+        TakeScreenshot();
+    } else if (command == kCmdRecord) {
+        ToggleRecording();
+    } else if (command == kCmdMinimizePause || command == kCmdMinimizeKeep) {
+        options_.recordWhenMinimized = saved_.recordWhenMinimized = command == kCmdMinimizeKeep;
+        SaveSettings(saved_);
+    } else if (command == kCmdPickFolder) {
+        PickSaveFolder();
+    } else if (command == kCmdDefaultFolder) {
+        options_.saveFolder = saved_.saveFolder = L"";
+        SaveSettings(saved_);
+        Log(L"Save folder: the default, next to the app.");
+        ShowToast(L"Recordings and screenshots go next to the app again.");
+    } else if (command == kCmdJustInTime) {
+        options_.justInTime = saved_.justInTime = !options_.justInTime;
+        justInTime_ = options_.justInTime;
+        SaveSettings(saved_);
+        Log(L"Present just before refresh: %s.", options_.justInTime ? L"on" : L"off");
     } else if (command == kCmdFullRange) {
         SetFullRange(!renderer_.FullRange());
     } else if (command == kCmdShowStats) {
@@ -947,6 +1314,12 @@ void App::HandleSettingsCommand(UINT command) {
     } else if (command == kCmdStartFullscreen) {
         options_.fullscreen = saved_.fullscreen = !options_.fullscreen;
         SaveSettings(saved_);
+    } else if (command == kCmdResetKeys) {
+        options_.keys = saved_.keys = DefaultHotkeys();
+        SaveSettings(saved_);
+        UpdateSystemMenu();
+        Log(L"Hotkeys reset to defaults.");
+        ShowToast(L"Hotkeys are back to their defaults.");
     } else if (command == kCmdReset) {
         if (MessageBoxW(hwnd_, L"Reset all settings to their defaults?", kAppName,
                         MB_YESNO | MB_ICONQUESTION) != IDYES) {
@@ -955,10 +1328,12 @@ void App::HandleSettingsCommand(UINT command) {
         ResetSettings();
         saved_ = Options{};
         options_ = Options{};
+        UpdateSystemMenu();
         renderer_.SetVsync(options_.vsync);
         renderer_.SetFullRange(options_.fullRange);
+        justInTime_ = options_.justInTime;
         Log(L"Settings reset to defaults.");
-        RestartDevices();
+        RequestRestart();
     }
 }
 
@@ -966,6 +1341,10 @@ void App::HandleSettingsCommand(UINT command) {
 void App::SetVsync(bool on) {
     renderer_.SetVsync(on);
     options_.vsync = saved_.vsync = on;
+    // Changing vsync by hand leaves the preset if it no longer matches.
+    for (const GamePreset& p : kPresets) {
+        if (options_.preset == p.name && p.vsync != on) options_.preset = saved_.preset = L"";
+    }
     SaveSettings(saved_);
     Log(L"Vsync %s.", on ? L"on" : L"off");
     UpdateTitle();
@@ -1018,7 +1397,8 @@ void App::UpdateTitle() {
     if (!options_.showStats) {
         _snwprintf_s(title, _countof(title), _TRUNCATE, L"%s", kAppName);
     } else if (!captureRunning_) {
-        _snwprintf_s(title, _countof(title), _TRUNCATE, L"%s  |  no video  |  press Tab for settings", kAppName);
+        _snwprintf_s(title, _countof(title), _TRUNCATE, L"%s  |  no video  |  open the settings with the button or %s", kAppName,
+                     KeyText(HotkeyAction::Settings).c_str());
     } else if (!capture_.Connected()) {
         _snwprintf_s(title, _countof(title), _TRUNCATE,
                      L"%s  |  %s disconnected, reconnecting...", kAppName, videoName_.c_str());
@@ -1034,29 +1414,72 @@ void App::UpdateTitle() {
             renderer_.FullRange() ? L"full" : L"limited",
             !audio_.Running() ? L"  |  no audio" : (audio_.Muted() ? L"  |  muted" : L""));
     }
-    SetWindowTextW(hwnd_, title);
+    if (recorder_.Recording()) {
+        // A red dot and the time while recording, even with the stats off.
+        const int secs = static_cast<int>(recorder_.Seconds());
+        wchar_t rec[64];
+        _snwprintf_s(rec, _countof(rec), _TRUNCATE, L"\x25CF REC %d:%02d%s  |  ", secs / 60,
+                     secs % 60, recorder_.Paused() ? L" paused" : L"");
+        SetWindowTextW(hwnd_, (std::wstring(rec) + title).c_str());
+    } else {
+        SetWindowTextW(hwnd_, title);
+    }
+    if (recorder_.Recording() && ui_.panelOpen && ui_.tab == kTabRecord) RefreshPanel();  // the clock
 
     // Frames redraw the screen by themselves while video plays.
     videoFlowing_ = captureRunning_ && capture_.Connected() && captured > 0;
     RefreshVideoMessage();
-
-    // The bar's status line: format and delay.
-    std::wstring status = L"No video";
-    if (captureRunning_ && capture_.Connected()) {
-        wchar_t text[160];
-        _snwprintf_s(text, _countof(text), _TRUNCATE, L"%s  \u00B7  %.1f ms (max %.1f)",
-                     FormatShort(capture_.NativeFormat()).c_str(), avgMs, stats.totalMax);
-        status = text;
-    }
-    SyncBarState();
-    if (status != ui_.status) {
-        ui_.status = status;
-        PushOverlay();
-    }
+    CheckSetup(captured / seconds);
 
     titleStart_ = now.QuadPart;
     titleCapturedStart_ = capture_.FramesCaptured();
     titleSkippedStart_ = skippedNow;
+}
+
+// A short note when the card is set up in a way that adds delay: a
+// compressed or converted format, a low frame rate, or fewer frames
+// arriving than the format promises (often a USB 2 port or a hub).
+void App::CheckSetup(double inputFps) {
+    if (!captureRunning_ || !capture_.Connected() || inputFps <= 0.0) {
+        lowFpsSeconds_ = 0;
+        return;
+    }
+    const VideoFormat& f = capture_.NativeFormat();
+    if (!formatWarned_) {
+        formatWarned_ = true;
+        if (f.subtype == MFVideoFormat_MJPG) {
+            ShowToast(L"The card is sending MJPEG (compressed video), which adds delay. "
+                      L"Pick NV12 or YUY2 in Settings > Video.",
+                      8000);
+            return;
+        }
+        if (f.subtype != MFVideoFormat_NV12 && f.subtype != MFVideoFormat_YUY2) {
+            ShowToast(L"The card's format is being converted, which adds delay. "
+                      L"Pick NV12 or YUY2 in Settings > Video.",
+                      8000);
+            return;
+        }
+        if (f.Fps() > 0.0 && f.Fps() < 59.0) {
+            wchar_t text[160];
+            _snwprintf_s(text, _countof(text), _TRUNCATE,
+                         L"The card is set to %.0f fps. Pick a 60 fps format in Settings > Video "
+                         L"for smoother, faster video.",
+                         f.Fps());
+            ShowToast(text, 8000);
+            return;
+        }
+    }
+    if (fpsWarned_ || f.Fps() < 59.0) return;
+    lowFpsSeconds_ = inputFps < 55.0 ? lowFpsSeconds_ + 1 : 0;
+    if (lowFpsSeconds_ >= 5) {
+        fpsWarned_ = true;
+        wchar_t text[200];
+        _snwprintf_s(text, _countof(text), _TRUNCATE,
+                     L"Only %.0f fps are arriving from the card. Try a USB 3 port (often blue), "
+                     L"without a hub or extension cable.",
+                     inputFps);
+        ShowToast(text, 8000);
+    }
 }
 
 // Writes where the delay went to the log, so a spike can be traced to the
@@ -1098,6 +1521,8 @@ void App::ToggleFullscreen() {
                      mi.rcMonitor.bottom - mi.rcMonitor.top,
                      SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
         fullscreen_ = true;
+        cursorHidden_ = true;  // shows again when the mouse moves
+        ui_.hoverButton = false;
     } else {
         SetWindowLongPtrW(hwnd_, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE);
         SetWindowPlacement(hwnd_, &windowedPlacement_);
@@ -1105,9 +1530,166 @@ void App::ToggleFullscreen() {
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER |
                          SWP_FRAMECHANGED);
         fullscreen_ = false;
+        cursorHidden_ = false;
+        KillTimer(hwnd_, kTimerCursor);
     }
     WakeRenderThread();  // it resizes the swap chain to the new window size
     RefreshPanel();
+}
+
+std::wstring App::KeyText(HotkeyAction action) const {
+    const Hotkey& key = options_.keys[static_cast<size_t>(action)];
+    return key.Empty() ? L"" : HotkeyText(key);
+}
+
+// True if the key did something.
+bool App::OnKeyDown(UINT vk, LPARAM lp) {
+    const Hotkey pressed = HotkeyFromKeyDown(vk);
+    if (pressed.alt && vk == VK_F4) return false;  // always closes the window
+    if (lp & (1 << 30)) {  // key repeat: swallowed, but only for the app's own keys
+        return vk == VK_ESCAPE || FindHotkey(options_.keys, pressed) != HotkeyAction::Count;
+    }
+    if (capturingKey_ >= 0 && ui_.panelOpen) {
+        OnKeyCapture(vk);
+        return true;
+    }
+    if (vk == VK_ESCAPE) {
+        if (ui_.panelOpen) ClosePanel();
+        else if (fullscreen_) ToggleFullscreen();
+        return true;
+    }
+    const HotkeyAction action = FindHotkey(options_.keys, pressed);
+    if (action == HotkeyAction::Count) return false;
+    RunHotkey(action);
+    return true;
+}
+
+void App::RunHotkey(HotkeyAction action) {
+    switch (action) {
+        case HotkeyAction::Settings: TogglePanel(); break;
+        case HotkeyAction::Fullscreen: ToggleFullscreen(); break;
+        case HotkeyAction::Mute: ToggleMute(); break;
+        case HotkeyAction::Vsync: SetVsync(!renderer_.Vsync()); break;
+        case HotkeyAction::ColorRange: SetFullRange(!renderer_.FullRange()); break;
+        case HotkeyAction::Stats: SetShowStats(!options_.showStats); break;
+        case HotkeyAction::Screenshot: TakeScreenshot(); break;
+        case HotkeyAction::Record: ToggleRecording(); break;
+        default: break;
+    }
+}
+
+// ---- Recording ------------------------------------------------------------
+
+void App::ToggleRecording() {
+    if (recorder_.Recording()) StopRecording();
+    else StartRecording();
+}
+
+void App::StartRecording() {
+    recorder_.Stop();  // tidies up after a recording that stopped by itself
+    if (!videoFlowing_.load()) {
+        ShowToast(L"There is no picture to record yet.");
+        return;
+    }
+    std::wstring note;
+    const std::wstring folder = SaveFolder(options_.saveFolder, L"Recordings", false, note);
+    if (folder.empty()) {
+        ShowToast(L"Could not find a folder to save recordings in.");
+        return;
+    }
+    const std::wstring path = TimestampedPath(folder, L".mp4");
+    if (!recorder_.Start(path, capture_.NativeFormat().Fps(), renderer_.FullRange(),
+                         audio_.Format(), hwnd_, kMsgSaved)) {
+        ShowToast(L"Could not start recording.");
+        return;
+    }
+    pausedByMinimize_ = false;
+    std::wstring text = L"Recording.";
+    const std::wstring key = KeyText(HotkeyAction::Record);
+    if (!key.empty()) text += L" Press " + key + L" to stop.";
+    if (!note.empty()) text += L" " + note;
+    ShowToast(text, note.empty() ? 3000 : 6000);
+    UpdateTitle();
+    RefreshPanel();
+}
+
+void App::StopRecording() {
+    if (!recorder_.Recording()) return;
+    ShowToast(L"Saving the recording...");
+    recorder_.Stop();  // finishes the file; a "saved" message follows
+    pausedByMinimize_ = false;
+    UpdateTitle();
+    RefreshPanel();
+}
+
+// Where recordings go, for the settings panel. Long paths are shortened.
+std::wstring App::RecordingFolderText() {
+    std::wstring folder =
+        options_.saveFolder.empty() ? ExeFolder() + L"\\Recordings" : options_.saveFolder;
+    constexpr size_t kMax = 46;
+    if (folder.size() > kMax) {
+        folder = folder.substr(0, 14) + L"..." + folder.substr(folder.size() - (kMax - 17));
+    }
+    return L"Saving to " + folder;
+}
+
+// Lets the user pick the folder for recordings and screenshots with the
+// usual Windows folder picker. A folder that can't be written to is refused.
+void App::PickSaveFolder() {
+    Microsoft::WRL::ComPtr<IFileOpenDialog> dialog;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(&dialog)))) {
+        ShowToast(L"Could not open the folder picker.");
+        return;
+    }
+    FILEOPENDIALOGOPTIONS flags = 0;
+    dialog->GetOptions(&flags);
+    dialog->SetOptions(flags | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+    dialog->SetTitle(L"Choose where to save recordings and screenshots");
+    Microsoft::WRL::ComPtr<IShellItem> start;
+    const std::wstring current =
+        options_.saveFolder.empty() ? ExeFolder() : options_.saveFolder;
+    if (SUCCEEDED(SHCreateItemFromParsingName(current.c_str(), nullptr, IID_PPV_ARGS(&start)))) {
+        dialog->SetFolder(start.Get());
+    }
+    if (FAILED(dialog->Show(hwnd_))) return;  // cancelled
+    Microsoft::WRL::ComPtr<IShellItem> item;
+    PWSTR picked = nullptr;
+    if (FAILED(dialog->GetResult(&item)) ||
+        FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &picked)) || !picked) {
+        ShowToast(L"That folder can't be used. Pick a folder on a drive.");
+        return;
+    }
+    std::wstring folder = picked;
+    CoTaskMemFree(picked);
+    if (!MakeWritableFolder(folder)) {
+        ShowToast(L"Lagless Lumo can't save files in that folder. Pick another one.", 5000);
+        return;
+    }
+    options_.saveFolder = saved_.saveFolder = folder;
+    SaveSettings(saved_);
+    Log(L"Save folder: %s", folder.c_str());
+    ShowToast(L"Recordings and screenshots now go to " + FileNameOf(folder) + L".");
+}
+
+// Saves the next frame as a PNG. The render thread only hands the frame
+// over; the copy and the file are made on the screenshot thread.
+void App::TakeScreenshot() {
+    if (!videoFlowing_.load()) {
+        ShowToast(L"There is no picture to save yet.");
+        return;
+    }
+    std::wstring note;
+    const std::wstring folder = SaveFolder(options_.saveFolder, L"Screenshots", true, note);
+    if (folder.empty()) {
+        ShowToast(L"Could not find a folder to save screenshots in.");
+        return;
+    }
+    if (!screenshot_.Request(TimestampedPath(folder, L".png"), renderer_.FullRange())) {
+        ShowToast(L"Still saving the last screenshot.");
+        return;
+    }
+    saveNote_ = note;
 }
 
 LRESULT CALLBACK App::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -1127,30 +1709,65 @@ LRESULT CALLBACK App::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 LRESULT App::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_SIZE:
-            if (wp != SIZE_MINIMIZED) WakeRenderThread();
+            if (wp == SIZE_MINIMIZED) {
+                if (recorder_.Recording() && !options_.recordWhenMinimized && !recorder_.Paused()) {
+                    recorder_.Pause();  // resumes in the same file when the window comes back
+                    pausedByMinimize_ = true;
+                }
+            } else {
+                if (pausedByMinimize_) {
+                    recorder_.Resume();
+                    pausedByMinimize_ = false;
+                }
+                WakeRenderThread();
+            }
             return 0;
 
         case WM_TIMER:
             if (wp == kTimerTitle) {
+                WatchCapture();
                 UpdateTitle();
                 if (++titleTicks_ % 10 == 0) LogDelay();
-            } else if (wp == kTimerHideBar) {
-                // Keep the bar while the mouse rests on it.
-                POINT pt;
-                GetCursorPos(&pt);
-                ScreenToClient(hwnd, &pt);
-                const OverlayLayout layout = CurrentLayout();
-                if (!ui_.barVisible ||
-                    !layout.bar.Contains(static_cast<float>(pt.x), static_cast<float>(pt.y))) {
-                    HideBar();
+            } else if (wp == kTimerCursor) {
+                KillTimer(hwnd, kTimerCursor);
+                if (fullscreen_ && !ui_.panelOpen) {
+                    cursorHidden_ = true;
+                    POINT pt;
+                    RECT rc;
+                    GetCursorPos(&pt);
+                    ScreenToClient(hwnd, &pt);
+                    GetClientRect(hwnd, &rc);
+                    if (PtInRect(&rc, pt)) SetCursor(nullptr);  // no mouse pointer over the game
                 }
-            } else if (wp == kTimerFade) {
-                WakeRenderThread();  // draws the next step of the fade
-                if (NowQpc() > fadeUntil_ || videoFlowing_.load()) KillTimer(hwnd, kTimerFade);
+            } else if (wp == kTimerToast) {
+                KillTimer(hwnd, kTimerToast);
+                ui_.toast.clear();
+                PushOverlay();
             }
             return 0;
 
-        case WM_APP + 1:  // the render thread stopped because the GPU failed
+        case kMsgRestart:
+            restartPosted_ = false;
+            RestartDevices();
+            return 0;
+
+        case kMsgSaved: {
+            std::unique_ptr<std::wstring> text(reinterpret_cast<std::wstring*>(lp));
+            if (!recorder_.Recording()) {
+                recorder_.Stop();  // a recording that stopped by itself is tidied up
+                pausedByMinimize_ = false;
+                RefreshPanel();
+            }
+            std::wstring message = text ? *text : std::wstring();
+            if (!saveNote_.empty()) {
+                message += L" " + saveNote_;
+                saveNote_.clear();
+            }
+            ShowToast(message, wp ? 3000 : 5000);
+            return 0;
+        }
+
+        case kMsgGpuLost:  // the render thread stopped because the GPU failed
             ShowError(L"The graphics device stopped working.");
             PostQuitMessage(1);
             return 0;
@@ -1160,7 +1777,7 @@ LRESULT App::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         case WM_SETCURSOR:
             // In fullscreen the mouse pointer shows only with the controls.
-            if (fullscreen_ && LOWORD(lp) == HTCLIENT && !ui_.barVisible && !ui_.panelOpen) {
+            if (fullscreen_ && LOWORD(lp) == HTCLIENT && cursorHidden_ && !ui_.panelOpen) {
                 SetCursor(nullptr);
                 return TRUE;
             }
@@ -1179,15 +1796,22 @@ LRESULT App::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
 
         case WM_LBUTTONDOWN:
+            panelJustOpened_ = false;
             lastClickUsed_ = OnClick(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
             return 0;
 
         case WM_LBUTTONDBLCLK: {
             // The second click of a quick pair: on the controls it is just
             // another click, on the video it switches fullscreen.
+            // A double-click on the settings button just opens the panel:
+            // the second click must not land on the panel that just opened.
             const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
             const bool used = lastClickUsed_ || ui_.panelOpen;
-            if (!OnClick(x, y) && !used) ToggleFullscreen();
+            if (panelJustOpened_) {
+                panelJustOpened_ = false;
+            } else if (!OnClick(x, y) && !used) {
+                ToggleFullscreen();
+            }
             lastClickUsed_ = false;
             return 0;
         }
@@ -1217,41 +1841,18 @@ LRESULT App::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         case WM_SYSKEYDOWN:
             if (wp == VK_RETURN && (lp & (1 << 29))) {  // Alt+Enter
-                ToggleFullscreen();
+                if (!(lp & (1 << 30))) ToggleFullscreen();
                 return 0;
             }
-            break;
+            if (OnKeyDown(static_cast<UINT>(wp), lp)) return 0;
+            break;  // Alt+F4 and the window menu keep working
 
         case WM_SYSCHAR:
             if (wp == VK_RETURN) return 0;  // no beep after Alt+Enter
             break;
 
         case WM_KEYDOWN:
-            if (lp & (1 << 30)) return 0;  // ignore key repeat
-            switch (wp) {
-                case VK_F11: ToggleFullscreen(); return 0;
-                case VK_ESCAPE:
-                    if (ui_.panelOpen) ClosePanel();
-                    else if (fullscreen_) ToggleFullscreen();
-                    return 0;
-                case 'M':
-                    ToggleMute();
-                    return 0;
-                case 'V':
-                    SetVsync(!renderer_.Vsync());
-                    return 0;
-                case 'R':
-                    SetFullRange(!renderer_.FullRange());
-                    return 0;
-                case 'I':
-                    SetShowStats(!options_.showStats);
-                    return 0;
-                case VK_TAB:
-                    TogglePanel();
-                    return 0;
-                default:
-                    break;
-            }
+            if (OnKeyDown(static_cast<UINT>(wp), lp)) return 0;
             break;
 
         case WM_CLOSE:
