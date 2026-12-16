@@ -1,4 +1,5 @@
-// The application: window, keys, title-bar stats, and the render thread.
+// The application: window, keys, the control bar and settings panel,
+// title-bar stats, and the render thread.
 #pragma once
 
 #include <windows.h>
@@ -11,6 +12,7 @@
 
 #include "audio_passthrough.h"
 #include "options.h"
+#include "overlay.h"
 #include "renderer.h"
 #include "video_capture.h"
 
@@ -60,8 +62,28 @@ private:
     static DWORD WINAPI RenderThreadProc(void* param);
     void RenderLoop();
 
-    void ShowSettingsMenu(POINT screenPoint);
-    void HandleMenuCommand(UINT command);
+    // Settings panel and control bar. These run on the window thread.
+    void OpenPanel();
+    void ClosePanel();
+    void TogglePanel();
+    void BuildPanelRows();
+    void RefreshPanel();  // rebuilds the rows if the panel is open
+    void OnPanelRowClick(size_t row);
+    void HandleSettingsCommand(UINT command);
+    void ShowBar(UINT hideAfterMs);
+    void HideBar();
+    void StartFade();
+    void OnMouseMove(int x, int y);
+    void OnMouseLeave();
+    bool OnClick(int x, int y);  // true if the click hit the bar or the panel
+    void OnMouseWheel(int delta);
+    void SyncBarState();
+    void SetVideoMessage(const std::wstring& title, const std::wstring& body);
+    void RefreshVideoMessage();
+    void PushOverlay();
+    OverlayLayout CurrentLayout() const;
+
+    void ToggleMute();
     void SetVsync(bool on);
     void SetFullRange(bool on);
     void SetShowStats(bool on);
@@ -85,10 +107,23 @@ private:
     VideoDevice video_;
     bool captureRunning_ = false;
 
-    // What the settings menu listed when it was last opened.
+    // What the settings panel listed when it was last opened.
     std::vector<VideoDevice> menuVideoDevices_;
     std::vector<VideoFormat> menuFormats_;
     std::vector<AudioDevice> menuAudioDevices_;
+
+    // The window thread's overlay state, and the copy the render thread reads.
+    OverlayState ui_;
+    std::mutex overlayMutex_;
+    OverlayState sharedOverlay_;
+    std::atomic<uint32_t> overlayVersion_{0};
+    UINT expanded_ = 0;           // which list in the panel is open (0 = none)
+    POINT lastMouse_ = {-1, -1};
+    bool trackingMouse_ = false;  // asked Windows for WM_MOUSELEAVE
+    bool lastClickUsed_ = false;  // the last click hit the bar or the panel
+    LONGLONG fadeUntil_ = 0;
+    std::atomic<bool> videoFlowing_{false};  // frames arrive, so each one redraws
+    LONGLONG captureStartQpc_ = 0;
 
     bool fullscreen_ = false;
     WINDOWPLACEMENT windowedPlacement_ = {sizeof(WINDOWPLACEMENT)};
