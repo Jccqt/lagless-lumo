@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <iterator>
 
 #include "crash_report.h"
 #include "log.h"
@@ -36,9 +37,29 @@ enum : UINT {
     kCmdExpandDevice = 5000,  // open or close a list in the panel
     kCmdExpandFormat,
     kCmdExpandSound,
+    kCmdExpandPreset,
     kCmdExpandLast = kCmdExpandSound + 10,  // room for more lists
     kCmdKey = 6000,           // + hotkey action: wait for a new key
     kCmdResetKeys = 6100,
+    kCmdPresetNone = 7000,
+    kCmdPreset = 7001,        // + preset position
+};
+
+// Game presets: a quick way to pick vsync for a game. Fast games keep vsync
+// off for the lowest delay; slower games turn it on to stop tearing.
+struct GamePreset {
+    const wchar_t* name;
+    bool vsync;
+};
+const GamePreset kPresets[] = {
+    {L"Mario Kart 8 Deluxe", false},
+    {L"Super Smash Bros. Ultimate", false},
+    {L"Splatoon 3", false},
+    {L"Zelda: Breath of the Wild", true},
+    {L"Zelda: Tears of the Kingdom", true},
+    {L"Animal Crossing: New Horizons", true},
+    {L"Pokemon Scarlet and Violet", true},
+    {L"Super Mario Odyssey", true},
 };
 
 enum : UINT_PTR { kTimerTitle = 1, kTimerCursor = 2, kTimerToast = 3 };
@@ -681,6 +702,18 @@ void App::BuildPanelRows() {
             break;
         }
         case kTabDisplay: {
+            add(Kind::Choice, L"Game preset", options_.preset.empty() ? L"None" : options_.preset,
+                expanded_ == kCmdExpandPreset, kCmdExpandPreset);
+            if (expanded_ == kCmdExpandPreset) {
+                add(Kind::Option, L"None (set vsync yourself)", L"", options_.preset.empty(),
+                    kCmdPresetNone);
+                for (size_t i = 0; i < std::size(kPresets); ++i) {
+                    add(Kind::Option,
+                        std::wstring(kPresets[i].name) +
+                            (kPresets[i].vsync ? L"  ·  vsync on" : L"  ·  vsync off"),
+                        L"", options_.preset == kPresets[i].name, kCmdPreset + static_cast<UINT>(i));
+                }
+            }
             add(Kind::Toggle, L"Vsync (adds up to 1 refresh)", KeyText(HotkeyAction::Vsync),
                 renderer_.Vsync(), kCmdVsync);
             add(Kind::Toggle, L"Fullscreen", KeyText(HotkeyAction::Fullscreen), fullscreen_,
@@ -1100,6 +1133,17 @@ void App::HandleSettingsCommand(UINT command) {
         audio_.Stop();
         StartAudio();
         UpdateTitle();
+    } else if (command == kCmdPresetNone) {
+        options_.preset = saved_.preset = L"";
+        SaveSettings(saved_);
+        Log(L"Settings: no game preset.");
+    } else if (command >= kCmdPreset && command < kCmdPreset + std::size(kPresets)) {
+        const GamePreset& p = kPresets[command - kCmdPreset];
+        options_.preset = saved_.preset = p.name;
+        Log(L"Settings: game preset \"%s\".", p.name);
+        SetVsync(p.vsync);  // saves the preset too
+        ShowToast(std::wstring(p.name) + (p.vsync ? L": vsync on, no tearing."
+                                                   : L": vsync off, lowest delay."));
     } else if (command == kCmdVsync) {
         SetVsync(!renderer_.Vsync());
     } else if (command == kCmdFullRange) {
@@ -1137,6 +1181,10 @@ void App::HandleSettingsCommand(UINT command) {
 void App::SetVsync(bool on) {
     renderer_.SetVsync(on);
     options_.vsync = saved_.vsync = on;
+    // Changing vsync by hand leaves the preset if it no longer matches.
+    for (const GamePreset& p : kPresets) {
+        if (options_.preset == p.name && p.vsync != on) options_.preset = saved_.preset = L"";
+    }
     SaveSettings(saved_);
     Log(L"Vsync %s.", on ? L"on" : L"off");
     UpdateTitle();
