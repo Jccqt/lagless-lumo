@@ -2,57 +2,90 @@
 
 # Lagless Lumo
 
+**Lagless Lumo is a free, open-source, low-latency capture card viewer for Windows: play your
+Nintendo Switch (or any HDMI console) on your PC screen through a USB capture card with almost no
+delay, and record or screenshot it without slowing the picture. A lightweight OBS alternative for
+playing, not streaming.**
+
 [![Build](https://github.com/Jccqt/lagless-lumo/actions/workflows/build.yml/badge.svg)](https://github.com/Jccqt/lagless-lumo/actions/workflows/build.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Windows 10 and 11](https://img.shields.io/badge/Windows-10%20%7C%2011-informational)
 
-**A small, open-source, low-latency viewer for HDMI capture cards on Windows.**
-
-Plug a game console (like a Nintendo Switch) into a USB capture card, open Lagless Lumo, and play on
-your PC screen with as little delay as your hardware allows.
-
 > **Status: early version (0.1).** It builds and runs, and testing on real hardware has just
 > started. Bug reports with your log file are very welcome.
 
-## What Lagless Lumo is and isn't
+## What it does
 
-| It is | It isn't |
-| --- | --- |
-| A window that shows your capture card's video and plays its sound | A recorder or streaming tool |
-| Tuned for the lowest delay: raw video when the card offers it, newest frame only, no queues | A place for overlays, filters or effects |
-| One small exe that uses only what Windows already has | Something that needs an installer, an account or the internet |
-
-Every change to the project is measured against this: it should keep the app simple and the delay
-low.
-
-## Why it's fast
-
-- **Raw video.** It asks the card for uncompressed video when it can, so nothing has to be unpacked.
-- **Newest frame only.** If a newer frame arrives before the last one is shown, the old one is
-  dropped. Frames never wait in a line.
-- **Straight to the screen.** The picture is converted on the graphics card and shown the moment
-  it's ready, with vsync off by default.
-- **First in line.** The app asks Windows to treat it like a game: high priority, no power saving,
-  and a precise timer.
-
-In testing, the app itself adds about 0.5 ms from a frame arriving to it being handed to Windows.
-The card, the USB link and your monitor add their own delay on top.
+- **Shows your console on your PC with the least delay.** The app itself adds about 0.5 ms.
+- **Plays the sound** through your speakers or headphones.
+- **Records to MP4** with your graphics card's video encoder, so the live picture never waits.
+- **Takes screenshots** as PNG files, with one key.
+- **Remembers your settings**, so it opens the way you left it.
+- **Game presets** for Nintendo Switch games, so you don't have to know what vsync is.
+- **Comes back by itself** if the signal drops, for example when you undock the Switch.
+- **One small exe.** No installer, no account, no internet.
 
 ## Quick start
 
-**You need** Windows 10 or 11 (64-bit), a USB capture card that Windows sees as a camera (most UVC
-cards), a USB 3 port, and a graphics card with Direct3D 11.
+**You need:** Windows 10 or 11 (64-bit), a USB capture card that Windows sees as a camera (most
+cards are), a USB 3 port, and a graphics card with Direct3D 11 (almost every PC from the last
+10 years).
 
 1. **Get the app.** There are no releases yet. Open the
    [Actions tab](https://github.com/Jccqt/lagless-lumo/actions/workflows/build.yml), click the
    newest run with a green check, and download **LaglessLumo-windows-x64** under **Artifacts** (you
-   need to be signed in to GitHub). Unzip it anywhere.
-2. **Connect.** Console HDMI to the card's **HDMI IN**, card to a USB 3 port. Close other apps that
-   might use the card (OBS, Discord, the Camera app, browser tabs).
-3. **Run `LaglessLumo.exe`.** It finds the card and its best low-delay format by itself. Press
-   **F11** for fullscreen.
+   need to be signed in to GitHub). Unzip it anywhere, for example in Downloads.
+2. **Connect.** Console HDMI to the card's **HDMI IN**, card to a **USB 3** port (often blue).
+   Close other apps that might use the card (OBS, Discord, the Camera app, browser tabs).
+3. **Run `LaglessLumo.exe`.** It finds the card and the fastest format by itself. Press **F** for
+   fullscreen.
 
 Nothing is installed. To remove it, delete the folder.
+
+## How to use it
+
+- **Settings:** click the **gear button** in the top-right corner, or press **Tab**. In fullscreen
+  the button hides so nothing covers the game, and **Tab** still opens the settings.
+- **Fullscreen:** press **F**, press **Alt+Enter**, or double-click the picture. **Esc** leaves it.
+- **Record:** press **Ctrl+R** to start, and again to stop.
+- **Screenshot:** press **P**.
+
+| Key | What it does |
+| --- | --- |
+| Tab | Open or close the settings |
+| F (or Alt+Enter, or double-click) | Fullscreen on or off |
+| Esc | Close the settings, or leave fullscreen |
+| M | Mute or unmute |
+| V | Vsync on or off |
+| R | Switch between limited (TV) and full (PC) color range |
+| I | Show or hide the stats in the title bar |
+| P | Take a screenshot |
+| Ctrl+R | Start or stop recording |
+
+**Every key can be changed** in Settings > Hotkeys. None of the defaults use the F1 to F12 keys,
+since not every keyboard has them.
+
+**The settings** have five tabs: **Video**, **Sound**, **Display**, **Recording** and **Hotkeys**.
+The most used options come first. **[SETTINGS.md](SETTINGS.md) explains every setting** in plain
+words.
+
+**Recordings and screenshots** go in the **Recordings** and **Screenshots** folders next to the
+app, named with the date and time. You can pick another folder in Settings > Recording.
+
+## Game presets
+
+Not sure which settings to use? Pick your game in **Settings > Display > Game preset**.
+
+| Vsync off: lowest delay | Vsync on: no tearing |
+| --- | --- |
+| Mario Kart 8 Deluxe | Zelda: Breath of the Wild |
+| Super Smash Bros. Ultimate | Zelda: Tears of the Kingdom |
+| Splatoon 3 | Animal Crossing: New Horizons |
+| | Pokemon Scarlet and Violet |
+| | Super Mario Odyssey |
+
+Fast games where every millisecond counts get vsync off. Slower games, where a clean picture
+matters more, get vsync on. [What vsync is](SETTINGS.md#vsync).
 
 ## Tested on
 
@@ -65,8 +98,49 @@ Nothing is installed. To remove it, delete the folder.
 | Console | Nintendo Switch, newer model with the longer battery (HAC-001(-01)), 1080p60 |
 | Monitor | 120 Hz, no G-Sync or FreeSync |
 
-Other UVC capture cards should work too. If you try one, please open an issue saying how it went,
-so it can be added here.
+Other capture cards should work too. If you try one, please open an issue saying how it went, so it
+can be added here.
+
+## Why it's fast
+
+- **Raw video.** It asks the card for uncompressed video, so nothing has to be unpacked.
+- **Newest frame only.** If a newer frame arrives before the last one is shown, the old one is
+  skipped. Frames never wait in a line.
+- **Straight to the screen.** The picture is converted on the graphics card and shown the moment
+  it's ready.
+- **Extras stay out of the way.** Recording and screenshots run on their own threads. The live
+  picture hands them a frame it already has and never waits for them.
+
+The title bar shows the **in-app delay**: from a frame arriving to it being handed to Windows. The
+card, the USB cable and your monitor add their own delay on top, which no app can measure.
+
+## FAQ
+
+**Is there a lower-latency way to play Nintendo Switch on a PC than OBS?**
+Yes. OBS is made for streaming and recording, so it mixes scenes and keeps a few frames in a
+queue. Lagless Lumo only shows the newest frame, which keeps the delay as low as your capture card
+allows.
+
+**Which capture cards work?**
+Most USB capture cards that show up in the Windows Camera app (called UVC cards). It has been tested
+with the Acasis VC-002 Pro. Cards that send uncompressed video (NV12 or YUY2) give the lowest delay.
+
+**Can I record my gameplay?**
+Yes. Press **Ctrl+R**. It records an MP4 with sound, using your graphics card's encoder when it can.
+
+**Does recording add delay?**
+It's built not to. The recorder gets a copy of each frame after the picture already has it, and
+works on its own thread. If the encoder falls behind, it skips a frame in the recording, never on
+your screen.
+
+**Why is my picture washed out or too dark?**
+Press **R** to switch the color range. See [Full color range](SETTINGS.md#full-color-range).
+
+**Is it free?**
+Yes, free and open source under the MIT license. No ads, no account.
+
+**Does it work on Mac or Linux?**
+Not yet. It uses Windows parts (Media Foundation and Direct3D 11) to stay fast.
 
 ## If Windows blocks the app
 
@@ -83,42 +157,25 @@ The app is not code-signed yet, so Windows may stop it.
 There is no date yet for a signed build. The exe on the Actions page is built from this source by
 GitHub, so you can check exactly what you run.
 
-## Using it
+## Troubleshooting
 
-Move the mouse over the picture and a small **bar** fades in at the bottom. It shows the capture
-format and the delay, and has three buttons: **settings**, **fullscreen** and **mute**. It hides by
-itself after a few seconds, so nothing covers the picture while you play.
+The log file `lagless-lumo.log` sits next to `LaglessLumo.exe`. Please attach it to bug reports.
 
-Press **Tab** (or click the gear) to open the **settings panel** on the right. Click a row to change
-it. Press **Tab** or **Esc**, or click outside the panel, to close it.
-
-| Key or mouse | What it does |
+| What you see | What to try |
 | --- | --- |
-| Tab | Open or close the settings panel |
-| F11, Alt+Enter, or double-click the picture | Fullscreen on or off |
-| Esc | Close the panel, or leave fullscreen |
-| M | Mute or unmute |
-| V | Vsync on or off |
-| R | Switch between limited (TV) and full (PC) color range |
-| I | Show or hide the stats in the title bar |
+| "No capture card found" | Try another USB 3 port, and check the card shows up in the Windows Camera app. |
+| "Could not open" the device | Another app is using it. Close OBS, Discord, the Camera app and browser tabs, then pick the device again in Settings > Video. |
+| "Waiting for video" or a black picture | Check the HDMI cable and that the console is on and docked. The picture comes back by itself. Copy-protected (HDCP) video shows as black. |
+| A note about MJPEG or a low frame rate | The card is sending compressed or slower video. Pick NV12 or YUY2 in Settings > Video, and use a USB 3 port. |
+| Wrong device | Pick it in Settings > Video > Device, or run `--list` and use `--device`. |
+| Colors washed out or too dark | Press R. |
+| No sound | Pick the card in Settings > Sound > Sound input. Check the Windows default output too. |
+| The app closed by itself | A report called `lagless-lumo-crash.txt` is saved next to the app. Please attach it to a bug report. |
 
-**Settings.** The panel picks the video device, capture format, sound input, vsync, color range,
-stats and start in fullscreen. **Everything you change is remembered**, along with mute and the
-window's size and place, so the app opens the way you left it. Settings are saved in
-`lagless-lumo.ini` next to the exe. Command-line options override them for one run only. **[SETTINGS.md](SETTINGS.md) explains every
-setting**, what it does to the delay, and when to change it.
+## Command-line options
 
-If something is wrong, such as no card found or no signal, a message shows in the middle of the
-window saying what to try.
-
-The title bar shows the capture format, frame rates, skipped frames and the **in-app delay** (from a
-frame arriving to it being handed to Windows). Every 10 seconds the log file notes the average
-delay, the worst 1% of frames, the highest delay, how many frames took over 1 ms, and which step
-the time went to.
-
-**Options.** Run `LaglessLumo.exe --list` from Command Prompt or PowerShell to see every capture
-device, its formats and the audio inputs. If the terminal prompt comes back before the list ends,
-press Enter.
+Most people never need these. Run `LaglessLumo.exe --list` from Command Prompt or PowerShell to
+see every capture device, its formats and the audio inputs.
 
 | Option | Meaning |
 | --- | --- |
@@ -133,27 +190,12 @@ press Enter.
 | `--full-range` | Start with full (PC) color range |
 | `--help` | Show all options |
 
-**For the lowest delay:** use 1080p at 60 fps (a Nintendo Switch sends at most 1080p60, which the
-card passes uncompressed), play fullscreen with vsync off, and plug the card straight into the PC
-rather than through a hub. The bar and panel add a little delay only while they show.
-
-## Troubleshooting
-
-The log file `lagless-lumo.log` sits next to `LaglessLumo.exe`. Please attach it to bug reports.
-
-| What you see | What to try |
-| --- | --- |
-| "No capture card found" | Try another USB 3 port, and check the card shows up in the Windows Camera app. |
-| "Could not open" the device | Another app is using it. Close OBS, Discord, the Camera app and browser tabs, then pick the device again in the panel. |
-| "Waiting for video" or a black picture | Check the HDMI cable and that the console is on and docked. Copy-protected (HDCP) video shows as black. |
-| Wrong device | Press Tab and pick it under Video > Device, or run `--list` and use `--device`. |
-| Colors washed out or too dark | Press R. |
-| No sound | Press Tab and pick the card under Sound > Sound input. Check the Windows default output too. |
-| Small clicks in the sound | Lagless Lumo drops a tiny bit of sound to stay in sync. Tell us if it happens often. |
+They apply to that one run only and don't change your saved settings.
 
 ## Building from source
 
-You need Visual Studio 2022 or newer (with **Desktop development with C++**) and CMake 3.20 or newer.
+You need Visual Studio 2022 or newer (with **Desktop development with C++**) and CMake 3.20 or
+newer.
 
 ```
 cmake -S . -B build -A x64
@@ -165,13 +207,17 @@ The app is at `build\Release\LaglessLumo.exe`.
 | File in `src/` | Job |
 | --- | --- |
 | `main.cpp` | Starts up, reads options, prints `--list` |
-| `app.cpp` | Window, render thread, keys, settings panel, title-bar stats |
+| `app.cpp` | Window, render thread, keys, settings panel, recording and screenshot controls |
 | `video_capture.cpp` | Opens the card, picks the format, keeps only the newest frame |
-| `renderer.cpp` | Direct3D 11: uploads the frame, converts it to RGB, shows it, draws the bar and panel |
-| `overlay.cpp` | Where the bar, panel and messages go on screen |
+| `renderer.cpp` | Direct3D 11: uploads the frame, converts it to RGB, shows it, draws the settings |
+| `overlay.cpp` | Where the settings button, panel and messages go on screen |
 | `audio_passthrough.cpp` | Plays the card's sound on your speakers |
+| `recorder.cpp` | Records MP4 files on its own thread |
+| `screenshot.cpp`, `frame_copy.cpp` | Saves PNG screenshots; copies frames for the recorder and screenshots |
+| `hotkeys.cpp` | The changeable keys |
+| `crash_report.cpp` | Saves a report if the app closes because of an error |
 | `device_info.cpp` | Finds the card and its matching audio input |
-| `options.cpp`, `settings.cpp`, `log.cpp` | Command-line options, the settings file and the log file |
+| `options.cpp`, `settings.cpp`, `paths.cpp`, `log.cpp` | Command-line options, the settings file, save folders and the log file |
 
 ## Contributing
 
