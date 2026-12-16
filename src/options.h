@@ -36,6 +36,7 @@ struct Options {
     bool vsync = false;
     bool fullRange = false;        // treat video as full-range (0-255) YUV
     bool showStats = true;         // stats in the window title
+    bool justInTime = false;       // with vsync: hold each frame until just before the refresh
     std::wstring preset;           // game preset picked in the settings, "" = none
 
     // Keyboard shortcuts, changeable in the settings.

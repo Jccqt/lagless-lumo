@@ -53,6 +53,7 @@ void LoadSettings(Options& o) {
     o.fullRange = ReadBool(L"FullRange", o.fullRange);
     o.fullscreen = ReadBool(L"StartFullscreen", o.fullscreen);
     o.showStats = ReadBool(L"ShowStats", o.showStats);
+    o.justInTime = ReadBool(L"PresentJustInTime", o.justInTime);
     o.muted = ReadBool(L"Muted", o.muted);
     o.preset = ReadString(L"Preset", L"");
 
@@ -113,6 +114,7 @@ void SaveSettings(const Options& o) {
     ok = write(L"FullRange", flag(o.fullRange)) && ok;
     ok = write(L"StartFullscreen", flag(o.fullscreen)) && ok;
     ok = write(L"ShowStats", flag(o.showStats)) && ok;
+    ok = write(L"PresentJustInTime", flag(o.justInTime)) && ok;
     ok = write(L"Preset", o.preset) && ok;
     for (int i = 0; i < kHotkeyCount; ++i) {
         const auto action = static_cast<HotkeyAction>(i);

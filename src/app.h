@@ -156,6 +156,7 @@ private:
     HANDLE stopEvent_ = nullptr;  // manual reset: the render thread should exit
     HANDLE wakeEvent_ = nullptr;  // auto reset: resize and redraw
     std::atomic<uint64_t> framesOverwritten_{0};
+    std::atomic<bool> justInTime_{false};  // with vsync: present just before the refresh
 
     // Delay stats, filled by the render thread.
     LARGE_INTEGER qpcFrequency_ = {};

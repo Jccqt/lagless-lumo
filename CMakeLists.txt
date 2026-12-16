@@ -69,7 +69,7 @@ target_link_libraries(LaglessLumo PRIVATE
     d3d11 dxgi d3dcompiler d2d1 dwrite
     mfplat mf mfreadwrite mfuuid
     ole32 oleaut32 uuid
-    avrt cfgmgr32 shell32 user32 winmm
+    avrt cfgmgr32 dwmapi shell32 user32 winmm
 )
 
 set_target_properties(LaglessLumo PROPERTIES OUTPUT_NAME "LaglessLumo")

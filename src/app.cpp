@@ -1,6 +1,7 @@
 #include "app.h"
 
 #include <avrt.h>
+#include <dwmapi.h>
 #include <mfapi.h>
 #include <windowsx.h>
 
@@ -12,6 +13,10 @@
 #include "log.h"
 #include "resource.h"
 #include "settings.h"
+
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
 
 namespace lumo {
 namespace {
@@ -34,6 +39,7 @@ enum : UINT {
     kCmdFullscreen,
     kCmdStartFullscreen,
     kCmdReset,
+    kCmdJustInTime,
     kCmdExpandDevice = 5000,  // open or close a list in the panel
     kCmdExpandFormat,
     kCmdExpandSound,
@@ -175,6 +181,7 @@ int App::Run() {
         return 1;
     }
     renderer_.SetVsync(options_.vsync);
+    justInTime_ = options_.justInTime;
     renderer_.SetFullRange(options_.fullRange);
 
     // Settings can also be opened from the window's system menu (Alt+Space).
@@ -468,6 +475,23 @@ void App::RenderLoop() {
 
     bool swapReady = false;
     bool redraw = true;
+
+    // "Present just before refresh": with vsync on, a ready frame is held
+    // until a small margin before the next screen refresh, so a newer frame
+    // that arrives in the meantime can still take its place. The margin grows
+    // when a frame misses its refresh and slowly shrinks while none do.
+    HANDLE holdTimer = CreateWaitableTimerExW(nullptr, nullptr,
+                                              CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                              TIMER_ALL_ACCESS);
+    if (!holdTimer) holdTimer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+    bool holding = false;
+    LONGLONG holdUntil = 0, holdVblank = 0, holdPeriod = 0;
+    double marginMs = 2.0;
+    int goodFrames = 0;
+    auto stopHolding = [&] {
+        if (holding && holdTimer) CancelWaitableTimer(holdTimer);
+        holding = false;
+    };
     bool pending = false;
     LONGLONG arrival = 0, taken = 0, uploaded = 0;
     Microsoft::WRL::ComPtr<IMFSample> retired;  // released at the end of each pass
@@ -480,6 +504,8 @@ void App::RenderLoop() {
         UINT presentId = 0;
         LONGLONG presentEnd = 0;
         int tries = 0;
+        LONGLONG vblank = 0;  // the refresh a held frame aimed for, or 0
+        LONGLONG period = 0;
     } screenWait;
     auto addStats = [&](const double stages[kStageCount], bool screenKnown) {
         std::lock_guard<std::mutex> lock(statsMutex_);
@@ -496,6 +522,19 @@ void App::RenderLoop() {
         if (known) {
             screenWait.stages[kStageScreen] =
                 std::max(0.0, static_cast<double>(shown - screenWait.presentEnd) * toMs);
+            if (screenWait.vblank != 0) {
+                const double periodMs = screenWait.period * toMs;
+                if (shown > screenWait.vblank + screenWait.period / 2) {
+                    // Missed the refresh it aimed for: hold less next time.
+                    marginMs = std::min(marginMs + 0.5, periodMs / 2.0);
+                    goodFrames = 0;
+                    Log(L"Present timing: a frame missed its refresh; margin now %.1f ms.",
+                        marginMs);
+                } else if (++goodFrames >= 120) {
+                    marginMs = std::max(0.5, marginMs - 0.1);
+                    goodFrames = 0;
+                }
+            }
         }
         addStats(screenWait.stages, known);
         screenWait.active = false;
@@ -520,7 +559,7 @@ void App::RenderLoop() {
     renderer_.Resize();
 
     for (;;) {
-        HANDLE handles[4];
+        HANDLE handles[5];
         DWORD count = 0;
         handles[count++] = stopEvent_;
         handles[count++] = wakeEvent_;
@@ -528,6 +567,7 @@ void App::RenderLoop() {
         if (frameEvent) handles[count++] = frameEvent;
         const DWORD swapIndex = (!swapReady && swapEvent) ? count : MAXDWORD;
         if (swapIndex != MAXDWORD) handles[count++] = swapEvent;
+        if (holding) handles[count++] = holdTimer;
 
         const DWORD r = WaitForMultipleObjects(count, handles, FALSE, INFINITE);
         if (r == WAIT_FAILED) {
@@ -575,7 +615,45 @@ void App::RenderLoop() {
             }
         }
 
-        if (swapReady && (pending || redraw)) {
+        bool presentNow = swapReady && (pending || redraw);
+        if (holding && (!pending || !renderer_.Vsync() || !justInTime_)) stopHolding();
+        if (presentNow && pending && !holding && holdTimer && renderer_.Vsync() && justInTime_) {
+            holdVblank = 0;
+            DWM_TIMING_INFO info = {};
+            info.cbSize = sizeof(info);
+            if (SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &info)) &&
+                info.qpcRefreshPeriod > 0 && info.qpcVBlank > 0) {
+                LARGE_INTEGER now;
+                QueryPerformanceCounter(&now);
+                const LONGLONG period = static_cast<LONGLONG>(info.qpcRefreshPeriod);
+                const LONGLONG margin =
+                    static_cast<LONGLONG>(marginMs * static_cast<double>(qpcFrequency_.QuadPart) / 1000.0);
+                LONGLONG next = static_cast<LONGLONG>(info.qpcVBlank);
+                if (next <= now.QuadPart) next += ((now.QuadPart - next) / period + 1) * period;
+                if (next - margin > now.QuadPart) {
+                    LARGE_INTEGER due;
+                    due.QuadPart = -std::max<LONGLONG>(
+                        1, (next - margin - now.QuadPart) * 10000000 / qpcFrequency_.QuadPart);
+                    if (SetWaitableTimer(holdTimer, &due, 0, nullptr, nullptr, FALSE)) {
+                        holding = true;
+                        holdUntil = next - margin;
+                        holdVblank = next;
+                        holdPeriod = period;
+                    }
+                }
+            }
+        }
+        if (holding) {
+            LARGE_INTEGER now;
+            QueryPerformanceCounter(&now);
+            if (now.QuadPart + qpcFrequency_.QuadPart / 10000 >= holdUntil) {  // within 0.1 ms
+                holding = false;
+            } else {
+                presentNow = false;  // keep waiting; a newer frame may still come
+            }
+        }
+
+        if (presentNow) {
             LARGE_INTEGER start, end;
             QueryPerformanceCounter(&start);
             if (!renderer_.Present(&overlay)) {
@@ -595,6 +673,8 @@ void App::RenderLoop() {
                     screenWait.presentId = renderer_.LastPresentId();
                     screenWait.presentEnd = end.QuadPart;
                     screenWait.tries = 0;
+                    screenWait.vblank = holdVblank;
+                    screenWait.period = holdPeriod;
                 } else {
                     resolveScreenWait(true);
                     addStats(stages, true);
@@ -603,12 +683,14 @@ void App::RenderLoop() {
             swapReady = false;
             pending = false;
             redraw = false;
+            holdVblank = 0;
         }
         retired.Reset();
         // Changes made while video plays show with the next frame. Copying
         // them here keeps that work out of the way of the frame itself.
         refreshOverlay();
     }
+    if (holdTimer) CloseHandle(holdTimer);
 }
 
 // ---- Settings panel, settings button and toasts ------------------------------
@@ -719,6 +801,8 @@ void App::BuildPanelRows() {
             }
             add(Kind::Toggle, L"Vsync (adds up to 1 refresh)", KeyText(HotkeyAction::Vsync),
                 renderer_.Vsync(), kCmdVsync);
+            add(Kind::Toggle, L"Present just before refresh (vsync only)", L"",
+                options_.justInTime, kCmdJustInTime, renderer_.Vsync());
             add(Kind::Toggle, L"Fullscreen", KeyText(HotkeyAction::Fullscreen), fullscreen_,
                 kCmdFullscreen);
             add(Kind::Toggle, L"Start in fullscreen", L"", options_.fullscreen,
@@ -1149,6 +1233,11 @@ void App::HandleSettingsCommand(UINT command) {
                                                    : L": vsync off, lowest delay."));
     } else if (command == kCmdVsync) {
         SetVsync(!renderer_.Vsync());
+    } else if (command == kCmdJustInTime) {
+        options_.justInTime = saved_.justInTime = !options_.justInTime;
+        justInTime_ = options_.justInTime;
+        SaveSettings(saved_);
+        Log(L"Present just before refresh: %s.", options_.justInTime ? L"on" : L"off");
     } else if (command == kCmdFullRange) {
         SetFullRange(!renderer_.FullRange());
     } else if (command == kCmdShowStats) {
@@ -1175,6 +1264,7 @@ void App::HandleSettingsCommand(UINT command) {
         UpdateSystemMenu();
         renderer_.SetVsync(options_.vsync);
         renderer_.SetFullRange(options_.fullRange);
+        justInTime_ = options_.justInTime;
         Log(L"Settings reset to defaults.");
         RequestRestart();
     }
