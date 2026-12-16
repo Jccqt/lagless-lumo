@@ -30,6 +30,9 @@ build\Release\LaglessLumo.exe --list
 If Windows will not run the exe you built, see
 [If Windows blocks the app](README.md#if-windows-blocks-the-app).
 
+Every setting is explained in [SETTINGS.md](SETTINGS.md). If you add or change one, update that
+page in the same pull request.
+
 The code is in `src/`, one file per job (capture, rendering, audio, devices, options). The table in
 the README's [Building from source](README.md#building-from-source) section says which is which.
 
