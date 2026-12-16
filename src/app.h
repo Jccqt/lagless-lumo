@@ -14,6 +14,7 @@
 #include "options.h"
 #include "overlay.h"
 #include "renderer.h"
+#include "screenshot.h"
 #include "video_capture.h"
 
 namespace lumo {
@@ -103,6 +104,7 @@ private:
     bool OnKeyDown(UINT vk, LPARAM lp);
     std::wstring KeyText(HotkeyAction action) const;  // "" if the action has no key
     void RunHotkey(HotkeyAction action);
+    void TakeScreenshot();
 
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
@@ -116,6 +118,8 @@ private:
     Renderer renderer_;
     VideoCapture capture_;
     AudioPassthrough audio_;
+    ScreenshotSaver screenshot_;
+    std::wstring saveNote_;       // shown with the next "saved" message
     std::wstring videoName_;
     VideoDevice video_;
     bool captureRunning_ = false;

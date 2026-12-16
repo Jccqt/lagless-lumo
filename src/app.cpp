@@ -8,8 +8,10 @@
 #include <algorithm>
 #include <cstdio>
 #include <iterator>
+#include <memory>
 
 #include "crash_report.h"
+#include "paths.h"
 #include "log.h"
 #include "resource.h"
 #include "settings.h"
@@ -49,6 +51,7 @@ enum : UINT {
     kCmdResetKeys = 6100,
     kCmdPresetNone = 7000,
     kCmdPreset = 7001,        // + preset position
+    kCmdScreenshot = 8000,
 };
 
 // Game presets: a quick way to pick vsync for a game. Fast games keep vsync
@@ -74,6 +77,7 @@ enum : UINT_PTR { kTimerTitle = 1, kTimerCursor = 2, kTimerToast = 3 };
 // restart can not start another restart in the middle of the first.
 constexpr UINT kMsgGpuLost = WM_APP + 1;
 constexpr UINT kMsgRestart = WM_APP + 2;
+constexpr UINT kMsgSaved = WM_APP + 3;     // a screenshot or recording finished saving
 constexpr UINT kSysCmdSettings = 0x1000;  // "Settings" in the window's system menu
 constexpr UINT kCursorHideMs = 2500;      // in fullscreen the pointer hides this long after it stops
 
@@ -214,6 +218,7 @@ int App::Run() {
                   4000);
     }
 
+    screenshot_.Start(hwnd_, kMsgSaved);
     if (!StartRenderThread()) {
         ShowError(L"Could not start the render thread.");
         return 1;
@@ -234,6 +239,7 @@ int App::Run() {
     KillTimer(hwnd_, kTimerCursor);
     KillTimer(hwnd_, kTimerToast);
     StopRenderThread();
+    screenshot_.Stop();
     SaveWindowPlacement();
     StopDevices();
     return 0;
@@ -495,6 +501,7 @@ void App::RenderLoop() {
     bool pending = false;
     LONGLONG arrival = 0, taken = 0, uploaded = 0;
     Microsoft::WRL::ComPtr<IMFSample> retired;  // released at the end of each pass
+    FrameFormat retiredFormat;
 
     // With vsync on, a shown frame's stats wait here until Windows says when
     // it reached the screen, which is after the next screen refresh.
@@ -612,6 +619,7 @@ void App::RenderLoop() {
                 // Foundation waits until after it is shown, so that work never
                 // sits between the copy and the present.
                 retired = std::move(frame.sample);
+                retiredFormat = frame.format;
             }
         }
 
@@ -685,6 +693,8 @@ void App::RenderLoop() {
             redraw = false;
             holdVblank = 0;
         }
+        // A screenshot gets the frame just taken; the copy happens on its own thread.
+        if (retired && screenshot_.Wanted()) screenshot_.Offer(retired.Get(), retiredFormat);
         retired.Reset();
         // Changes made while video plays show with the next frame. Copying
         // them here keeps that work out of the way of the frame itself.
@@ -814,6 +824,9 @@ void App::BuildPanelRows() {
             break;
         }
         case kTabRecord: {
+            add(Kind::Action, L"Take a screenshot", KeyText(HotkeyAction::Screenshot), false,
+                kCmdScreenshot, videoFlowing_.load());
+            add(Kind::Note, L"Screenshots are PNG files with the date and time in the name.");
             break;
         }
         case kTabKeys: {
@@ -1233,6 +1246,8 @@ void App::HandleSettingsCommand(UINT command) {
                                                    : L": vsync off, lowest delay."));
     } else if (command == kCmdVsync) {
         SetVsync(!renderer_.Vsync());
+    } else if (command == kCmdScreenshot) {
+        TakeScreenshot();
     } else if (command == kCmdJustInTime) {
         options_.justInTime = saved_.justInTime = !options_.justInTime;
         justInTime_ = options_.justInTime;
@@ -1494,8 +1509,29 @@ void App::RunHotkey(HotkeyAction action) {
         case HotkeyAction::Vsync: SetVsync(!renderer_.Vsync()); break;
         case HotkeyAction::ColorRange: SetFullRange(!renderer_.FullRange()); break;
         case HotkeyAction::Stats: SetShowStats(!options_.showStats); break;
+        case HotkeyAction::Screenshot: TakeScreenshot(); break;
         default: break;
     }
+}
+
+// Saves the next frame as a PNG. The render thread only hands the frame
+// over; the copy and the file are made on the screenshot thread.
+void App::TakeScreenshot() {
+    if (!videoFlowing_.load()) {
+        ShowToast(L"There is no picture to save yet.");
+        return;
+    }
+    std::wstring note;
+    const std::wstring folder = SaveFolder(options_.saveFolder, L"Screenshots", true, note);
+    if (folder.empty()) {
+        ShowToast(L"Could not find a folder to save screenshots in.");
+        return;
+    }
+    if (!screenshot_.Request(TimestampedPath(folder, L".png"), renderer_.FullRange())) {
+        ShowToast(L"Still saving the last screenshot.");
+        return;
+    }
+    saveNote_ = note;
 }
 
 LRESULT CALLBACK App::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -1545,6 +1581,17 @@ LRESULT App::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             restartPosted_ = false;
             RestartDevices();
             return 0;
+
+        case kMsgSaved: {
+            std::unique_ptr<std::wstring> text(reinterpret_cast<std::wstring*>(lp));
+            std::wstring message = text ? *text : std::wstring();
+            if (!saveNote_.empty()) {
+                message += L" " + saveNote_;
+                saveNote_.clear();
+            }
+            ShowToast(message, wp ? 3000 : 5000);
+            return 0;
+        }
 
         case kMsgGpuLost:  // the render thread stopped because the GPU failed
             ShowError(L"The graphics device stopped working.");

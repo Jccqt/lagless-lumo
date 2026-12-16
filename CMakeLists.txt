@@ -31,6 +31,8 @@ add_executable(LaglessLumo WIN32
     src/crash_report.h
     src/device_info.cpp
     src/device_info.h
+    src/frame_copy.cpp
+    src/frame_copy.h
     src/hotkeys.cpp
     src/hotkeys.h
     src/log.cpp
@@ -47,6 +49,8 @@ add_executable(LaglessLumo WIN32
     src/renderer.h
     src/settings.cpp
     src/settings.h
+    src/screenshot.cpp
+    src/screenshot.h
     src/video_capture.cpp
     src/video_capture.h
 )
@@ -69,7 +73,7 @@ target_link_libraries(LaglessLumo PRIVATE
     d3d11 dxgi d3dcompiler d2d1 dwrite
     mfplat mf mfreadwrite mfuuid
     ole32 oleaut32 uuid
-    avrt cfgmgr32 dwmapi shell32 user32 winmm
+    avrt cfgmgr32 dwmapi shell32 user32 winmm windowscodecs
 )
 
 set_target_properties(LaglessLumo PROPERTIES OUTPUT_NAME "LaglessLumo")

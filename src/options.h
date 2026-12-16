@@ -39,6 +39,9 @@ struct Options {
     bool justInTime = false;       // with vsync: hold each frame until just before the refresh
     std::wstring preset;           // game preset picked in the settings, "" = none
 
+    // Saving
+    std::wstring saveFolder;       // where recordings and screenshots go, "" = next to the app
+
     // Keyboard shortcuts, changeable in the settings.
     HotkeySet keys = DefaultHotkeys();
 
