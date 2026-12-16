@@ -543,7 +543,8 @@ void App::BuildPanelRows() {
 
     add(Kind::Section, L"");
     add(Kind::Action, L"Reset all settings", L"", false, kCmdReset);
-    add(Kind::Note, L"Tab opens and closes this panel. SETTINGS.md explains each one.");
+    add(Kind::Note, L"Tab or Esc closes this panel.");
+    add(Kind::Note, L"Every setting is explained in SETTINGS.md.");
 
     // Keep the scroll position inside the new list.
     RECT rc = {};
