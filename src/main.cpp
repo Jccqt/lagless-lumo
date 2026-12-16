@@ -6,6 +6,7 @@
 #include <string>
 
 #include "app.h"
+#include "crash_report.h"
 #include "device_info.h"
 #include "log.h"
 #include "options.h"
@@ -87,6 +88,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     EnableDpiAwareness();
     lumo::LogInit();
     lumo::Log(L"Lagless Lumo %S", LUMO_VERSION);
+    lumo::InstallCrashHandler();
 
     // Saved settings first, then the command line on top, for this run only.
     lumo::Options saved;

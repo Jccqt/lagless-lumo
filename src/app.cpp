@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstdio>
 
+#include "crash_report.h"
 #include "log.h"
 #include "resource.h"
 #include "settings.h"
@@ -156,6 +157,11 @@ int App::Run() {
     if (HMENU system = GetSystemMenu(hwnd_, FALSE)) {
         AppendMenuW(system, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(system, MF_STRING, kSysCmdSettings, L"Settings\tTab");
+    }
+
+    if (TakeLastCrash()) {
+        Log(L"The last run closed because of an error. Report: %s", CrashReportPath().c_str());
+        lastRunCrashed_ = true;
     }
 
     // If the card cannot be opened, a message says so on screen and the window

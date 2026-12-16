@@ -27,6 +27,8 @@ add_executable(LaglessLumo WIN32
     src/app.h
     src/audio_passthrough.cpp
     src/audio_passthrough.h
+    src/crash_report.cpp
+    src/crash_report.h
     src/device_info.cpp
     src/device_info.h
     src/log.cpp
@@ -35,6 +37,8 @@ add_executable(LaglessLumo WIN32
     src/options.h
     src/overlay.cpp
     src/overlay.h
+    src/paths.cpp
+    src/paths.h
     src/resource.h
     src/app.rc
     src/renderer.cpp

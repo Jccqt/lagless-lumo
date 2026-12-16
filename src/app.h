@@ -105,6 +105,7 @@ private:
     Options saved_;
     HWND hwnd_ = nullptr;
     bool quitPosted_ = false;
+    bool lastRunCrashed_ = false;  // told on screen once the window shows
 
     Renderer renderer_;
     VideoCapture capture_;
