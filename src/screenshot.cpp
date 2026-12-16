@@ -66,8 +66,10 @@ void ScreenshotSaver::Stop() {
 }
 
 bool ScreenshotSaver::Request(const std::wstring& path, bool fullRange) {
-    if (!thread_.joinable() || busy_.exchange(true)) return false;
+    if (!thread_.joinable()) return false;
     std::lock_guard<std::mutex> lock(mutex_);
+    if (busy_.exchange(true) && !wanted_.load()) return false;  // still writing the last one
+    // (If the last request never got a frame, it is simply replaced.)
     path_ = path;
     fullRange_ = fullRange;
     wanted_ = true;
