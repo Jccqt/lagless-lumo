@@ -410,15 +410,21 @@ void VideoCapture::Run() {
         if (!sample) continue;  // a gap in the stream
 
         framesCaptured_++;
+        // A frame the screen never showed is handed back to Media Foundation
+        // only after the lock is released and the render thread is woken, so
+        // the render thread never waits on that.
+        ComPtr<IMFSample> replaced;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (hasNew_) framesReplaced_++;  // the screen never showed the previous one
-            latest_.sample = sample;
+            replaced = std::move(latest_.sample);
+            latest_.sample = std::move(sample);
             latest_.format = format_;
             latest_.arrivalQpc = now.QuadPart;
             hasNew_ = true;
         }
         SetEvent(frameEvent_);
+        replaced.Reset();
     }
 }
 

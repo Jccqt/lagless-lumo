@@ -305,6 +305,7 @@ void App::RenderLoop() {
     bool redraw = true;
     bool pending = false;
     LONGLONG arrival = 0, taken = 0, uploaded = 0;
+    Microsoft::WRL::ComPtr<IMFSample> retired;  // released at the end of each pass
     renderer_.Resize();
 
     for (;;) {
@@ -354,6 +355,10 @@ void App::RenderLoop() {
                     taken = takenNow;
                     uploaded = t.QuadPart;
                 }
+                // The frame is on the GPU now. Handing its buffer back to Media
+                // Foundation waits until after it is shown, so that work never
+                // sits between the copy and the present.
+                retired = std::move(frame.sample);
             }
         }
 
@@ -377,6 +382,7 @@ void App::RenderLoop() {
             pending = false;
             redraw = false;
         }
+        retired.Reset();
     }
 }
 
