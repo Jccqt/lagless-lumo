@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo.png" alt="Lagless Lumo logo: a hand-drawn screen with a glowing firefly" width="128"></p>
+
 # Lagless Lumo
 
 [![Build](https://github.com/Jccqt/lagless-lumo/actions/workflows/build.yml/badge.svg)](https://github.com/Jccqt/lagless-lumo/actions/workflows/build.yml)
