@@ -86,6 +86,7 @@ private:
     void SetVideoMessage(const std::wstring& title, const std::wstring& body);
     void RefreshVideoMessage();
     void WatchCapture();
+    void CheckSetup(double inputFps);
     void PushOverlay();
     OverlayLayout CurrentLayout() const;
 
@@ -142,6 +143,9 @@ private:
     LONGLONG captureStartQpc_ = 0;
     LONGLONG lastReopenQpc_ = 0;  // when WatchCapture last opened the card again
     int reopenCount_ = 0;         // tries since the last frame
+    bool formatWarned_ = false;   // the format note was checked for this capture
+    bool fpsWarned_ = false;      // the low frame rate note was shown
+    int lowFpsSeconds_ = 0;       // seconds in a row with too few frames
 
     bool fullscreen_ = false;
     WINDOWPLACEMENT windowedPlacement_ = {sizeof(WINDOWPLACEMENT)};

@@ -345,6 +345,9 @@ bool App::StartDevices() {
     captureStartQpc_ = NowQpc();
     lastReopenQpc_ = 0;
     reopenCount_ = 0;
+    formatWarned_ = false;
+    fpsWarned_ = false;
+    lowFpsSeconds_ = 0;
     StartAudio();
     return true;
 }
@@ -1258,10 +1261,57 @@ void App::UpdateTitle() {
     // Frames redraw the screen by themselves while video plays.
     videoFlowing_ = captureRunning_ && capture_.Connected() && captured > 0;
     RefreshVideoMessage();
+    CheckSetup(captured / seconds);
 
     titleStart_ = now.QuadPart;
     titleCapturedStart_ = capture_.FramesCaptured();
     titleSkippedStart_ = skippedNow;
+}
+
+// A short note when the card is set up in a way that adds delay: a
+// compressed or converted format, a low frame rate, or fewer frames
+// arriving than the format promises (often a USB 2 port or a hub).
+void App::CheckSetup(double inputFps) {
+    if (!captureRunning_ || !capture_.Connected() || inputFps <= 0.0) {
+        lowFpsSeconds_ = 0;
+        return;
+    }
+    const VideoFormat& f = capture_.NativeFormat();
+    if (!formatWarned_) {
+        formatWarned_ = true;
+        if (f.subtype == MFVideoFormat_MJPG) {
+            ShowToast(L"The card is sending MJPEG (compressed video), which adds delay. "
+                      L"Pick NV12 or YUY2 in Settings > Video.",
+                      8000);
+            return;
+        }
+        if (f.subtype != MFVideoFormat_NV12 && f.subtype != MFVideoFormat_YUY2) {
+            ShowToast(L"The card's format is being converted, which adds delay. "
+                      L"Pick NV12 or YUY2 in Settings > Video.",
+                      8000);
+            return;
+        }
+        if (f.Fps() > 0.0 && f.Fps() < 59.0) {
+            wchar_t text[160];
+            _snwprintf_s(text, _countof(text), _TRUNCATE,
+                         L"The card is set to %.0f fps. Pick a 60 fps format in Settings > Video "
+                         L"for smoother, faster video.",
+                         f.Fps());
+            ShowToast(text, 8000);
+            return;
+        }
+    }
+    if (fpsWarned_ || f.Fps() < 59.0) return;
+    lowFpsSeconds_ = inputFps < 55.0 ? lowFpsSeconds_ + 1 : 0;
+    if (lowFpsSeconds_ >= 5) {
+        fpsWarned_ = true;
+        wchar_t text[200];
+        _snwprintf_s(text, _countof(text), _TRUNCATE,
+                     L"Only %.0f fps are arriving from the card. Try a USB 3 port (often blue), "
+                     L"without a hub or extension cable.",
+                     inputFps);
+        ShowToast(text, 8000);
+    }
 }
 
 // Writes where the delay went to the log, so a spike can be traced to the
