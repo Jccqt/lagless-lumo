@@ -26,8 +26,16 @@ struct DelayStats {
     double stageSum[kStageCount] = {};
     double stageMax[kStageCount] = {};
     double slowest[kStageCount] = {};  // the stages of the slowest frame
+    // How many frames took each 0.01 ms of total delay, for the worst-1% figure.
+    // The last bin also counts anything slower.
+    static constexpr int kBins = 500;
+    static constexpr double kBinMs = 0.01;
+    uint16_t histogram[kBins] = {};
+    uint32_t overOneMs = 0;  // frames whose total delay passed 1 ms
 
     void Add(const double stages[kStageCount]);
+    // The delay that this share of frames stayed under, e.g. 0.99.
+    double Percentile(double share) const;
 };
 
 class App {

@@ -76,6 +76,20 @@ void DelayStats::Add(const double stages[kStageCount]) {
     }
     totalSum += total;
     frames++;
+    if (total > 1.0) overOneMs++;
+    const int bin = std::min(kBins - 1, static_cast<int>(total / kBinMs));
+    if (histogram[bin] < 0xFFFF) histogram[bin]++;
+}
+
+double DelayStats::Percentile(double share) const {
+    if (frames == 0) return 0.0;
+    const double wanted = share * frames;
+    uint32_t seen = 0;
+    for (int i = 0; i < kBins; ++i) {
+        seen += histogram[i];
+        if (seen >= wanted) return (i + 1) * kBinMs;  // the top of this bin
+    }
+    return totalMax;
 }
 
 App::App(const Options& options, const Options& saved) : options_(options), saved_(saved) {
@@ -624,10 +638,12 @@ void App::LogDelay() {
     }
     if (s.frames == 0) return;
     const double n = static_cast<double>(s.frames);
-    Log(L"Delay, last 10 s: avg %.2f ms, max %.2f ms over %u frames. Avg/max per step: "
+    Log(L"Delay, last 10 s: avg %.2f ms, worst 1%% %.2f ms, max %.2f ms, over 1 ms %u of %u "
+        L"frames. Avg/max per step: "
         L"wake %.2f/%.2f, copy %.2f/%.2f, wait %.2f/%.2f, present %.2f/%.2f. Slowest frame: "
         L"wake %.2f, copy %.2f, wait %.2f, present %.2f.",
-        s.totalSum / n, s.totalMax, s.frames, s.stageSum[kStageWake] / n,
+        s.totalSum / n, s.Percentile(0.99), s.totalMax, s.overOneMs, s.frames,
+        s.stageSum[kStageWake] / n,
         s.stageMax[kStageWake], s.stageSum[kStageCopy] / n, s.stageMax[kStageCopy],
         s.stageSum[kStageWait] / n, s.stageMax[kStageWait], s.stageSum[kStagePresent] / n,
         s.stageMax[kStagePresent], s.slowest[kStageWake], s.slowest[kStageCopy],
