@@ -5,13 +5,16 @@
 #pragma once
 
 #include <windows.h>
+#include <d2d1_1.h>
 #include <d3d11.h>
+#include <dwrite.h>
 #include <dxgi1_5.h>
 #include <mfobjects.h>
 #include <wrl/client.h>
 
 #include <atomic>
 
+#include "overlay.h"
 #include "video_capture.h"
 
 namespace lumo {
@@ -30,8 +33,10 @@ public:
     // Copies a captured frame to the GPU (and, for YUY2, converts it to RGB).
     bool UploadFrame(const CapturedFrame& frame);
 
-    // Draws the last uploaded frame (letterboxed) and presents it.
-    bool Present();
+    // Draws the last uploaded frame (letterboxed), then the overlay if one is
+    // given (control bar, settings panel or message), and presents it. The
+    // overlay is drawn with Direct2D only while something of it shows.
+    bool Present(const OverlayState* overlay = nullptr, float barOpacity = 0.0f);
 
     void SetVsync(bool on) { vsync_ = on; }
     bool Vsync() const { return vsync_.load(); }
@@ -58,6 +63,32 @@ private:
     bool MapStaging(int& slot, D3D11_MAPPED_SUBRESOURCE& mapped);
     void UpdateConstants();
     void ConvertToRgb();
+    void ResetPipelineState();
+
+    // Overlay drawing (Direct2D and DirectWrite on the same GPU device).
+    struct TextFormats {
+        Microsoft::WRL::ComPtr<IDWriteTextFormat> label;     // row labels
+        Microsoft::WRL::ComPtr<IDWriteTextFormat> value;     // right-aligned values
+        Microsoft::WRL::ComPtr<IDWriteTextFormat> section;   // small headings
+        Microsoft::WRL::ComPtr<IDWriteTextFormat> note;      // help text
+        Microsoft::WRL::ComPtr<IDWriteTextFormat> title;     // panel title
+        Microsoft::WRL::ComPtr<IDWriteTextFormat> status;    // bar status text
+        Microsoft::WRL::ComPtr<IDWriteTextFormat> icon;      // icon glyphs
+        Microsoft::WRL::ComPtr<IDWriteTextFormat> bigIcon;   // message icon
+        Microsoft::WRL::ComPtr<IDWriteTextFormat> msgTitle;  // message title
+        Microsoft::WRL::ComPtr<IDWriteTextFormat> msgBody;   // message text
+    };
+    bool EnsureOverlayResources(float scale);
+    bool CreateTextFormats(float scale);
+    void ReleaseOverlayTarget();
+    void ReleaseOverlay();
+    void DrawOverlay(const OverlayState& overlay, float barOpacity);
+    void DrawBar(const OverlayLayout& layout, const OverlayState& o, float opacity);
+    void DrawPanel(const OverlayLayout& layout, const OverlayState& o);
+    void DrawMessage(const OverlayState& o, float scale);
+    ID2D1SolidColorBrush* Brush(UINT32 rgb, float alpha);
+    void Text(const std::wstring& text, IDWriteTextFormat* format, const RectF& rect, UINT32 rgb,
+              float alpha);
 
     HWND hwnd_ = nullptr;
     Microsoft::WRL::ComPtr<ID3D11Device> device_;
@@ -91,6 +122,17 @@ private:
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> rgbSrv_;
     bool hasFrame_ = false;
     int constantsRange_ = -1;  // color range the constant buffer holds; -1 = not set
+
+    Microsoft::WRL::ComPtr<ID2D1Factory1> d2dFactory_;
+    Microsoft::WRL::ComPtr<ID2D1Device> d2dDevice_;
+    Microsoft::WRL::ComPtr<ID2D1DeviceContext> d2dContext_;
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> d2dTarget_;  // the back buffer, for Direct2D
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush_;
+    Microsoft::WRL::ComPtr<IDWriteFactory> dwrite_;
+    Microsoft::WRL::ComPtr<IDWriteInlineObject> ellipsis_;
+    TextFormats text_;
+    float textScale_ = 0.0f;       // the scale the text formats were made for
+    bool overlayFailed_ = false;   // Direct2D could not start; the video still works
 
     std::atomic<bool> vsync_{false};
     bool tearingSupported_ = false;

@@ -207,6 +207,7 @@ bool Renderer::Init(HWND hwnd) {
 }
 
 void Renderer::Shutdown() {
+    ReleaseOverlay();
     if (context_) context_->ClearState();
     if (waitable_) {
         CloseHandle(waitable_);
@@ -281,6 +282,7 @@ void Renderer::Resize() {
     UINT height = static_cast<UINT>(std::max<LONG>(rc.bottom - rc.top, 1));
     if (width == backWidth_ && height == backHeight_) return;
 
+    ReleaseOverlayTarget();  // Direct2D must let go of the old buffers first
     context_->OMSetRenderTargets(0, nullptr, nullptr);
     backBufferRtv_.Reset();
     HRESULT hr = swapChain_->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, swapChainFlags_);
@@ -496,6 +498,7 @@ void Renderer::UpdateConstants() {
 // YUY2 only: converts the packed frame to RGB at its own size.
 void Renderer::ConvertToRgb() {
     UpdateConstants();
+    ResetPipelineState();
 
     D3D11_VIEWPORT vp = {};
     vp.Width = static_cast<float>(format_.width);
@@ -519,8 +522,18 @@ void Renderer::ConvertToRgb() {
     context_->PSSetShaderResources(0, 1, &none);
 }
 
-bool Renderer::Present() {
+// Direct2D shares the GPU device, so the states this renderer relies on
+// are set back to their defaults before drawing.
+void Renderer::ResetPipelineState() {
+    context_->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+    context_->OMSetDepthStencilState(nullptr, 0);
+    context_->RSSetState(nullptr);
+    context_->GSSetShader(nullptr, nullptr, 0);
+}
+
+bool Renderer::Present(const OverlayState* overlay, float barOpacity) {
     if (!swapChain_ || !backBufferRtv_) return false;
+    ResetPipelineState();
 
     const float black[4] = {0, 0, 0, 1};
     ID3D11RenderTargetView* rtv = backBufferRtv_.Get();
@@ -572,6 +585,10 @@ bool Renderer::Present() {
         context_->ClearRenderTargetView(rtv, black);
     }
 
+    if (overlay && (barOpacity > 0.0f || overlay->panelOpen || !overlay->messageTitle.empty())) {
+        DrawOverlay(*overlay, barOpacity);
+    }
+
     const bool vsync = vsync_.load();
     const UINT interval = vsync ? 1 : 0;
     const UINT flags = (!vsync && tearingSupported_) ? DXGI_PRESENT_ALLOW_TEARING : 0;
@@ -581,6 +598,350 @@ bool Renderer::Present() {
         return false;
     }
     return true;
+}
+
+// ---- Overlay ---------------------------------------------------------------
+
+namespace {
+
+// Colors, as 0xRRGGBB.
+constexpr UINT32 kSurface = 0x141418;  // panels and the bar
+constexpr UINT32 kText = 0xF4F4F6;
+constexpr UINT32 kTextDim = 0xA3A3AE;
+constexpr UINT32 kAccent = 0xFFB547;   // warm amber, the app's highlight
+constexpr UINT32 kTrackOff = 0x4A4A55;
+constexpr UINT32 kDanger = 0xFF7A7A;
+
+// Icons from the Segoe MDL2 Assets font, which Windows 10 and 11 include.
+constexpr wchar_t kIconSettings[] = L"";
+constexpr wchar_t kIconFullscreen[] = L"";
+constexpr wchar_t kIconWindowed[] = L"";
+constexpr wchar_t kIconVolume[] = L"";
+constexpr wchar_t kIconMute[] = L"";
+constexpr wchar_t kIconClose[] = L"";
+constexpr wchar_t kIconCheck[] = L"";
+constexpr wchar_t kIconChevronRight[] = L"";
+constexpr wchar_t kIconChevronDown[] = L"";
+constexpr wchar_t kIconMonitor[] = L"";
+
+D2D1_RECT_F ToD2D(const RectF& r) { return D2D1::RectF(r.left, r.top, r.right, r.bottom); }
+
+}  // namespace
+
+void Renderer::ReleaseOverlayTarget() {
+    if (d2dContext_) d2dContext_->SetTarget(nullptr);
+    d2dTarget_.Reset();
+}
+
+void Renderer::ReleaseOverlay() {
+    ReleaseOverlayTarget();
+    text_ = TextFormats{};
+    textScale_ = 0.0f;
+    ellipsis_.Reset();
+    brush_.Reset();
+    d2dContext_.Reset();
+    d2dDevice_.Reset();
+    d2dFactory_.Reset();
+    dwrite_.Reset();
+}
+
+bool Renderer::EnsureOverlayResources(float scale) {
+    if (overlayFailed_) return false;
+    if (!d2dContext_) {
+        HRESULT hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1),
+                                       nullptr, reinterpret_cast<void**>(d2dFactory_.GetAddressOf()));
+        ComPtr<IDXGIDevice> dxgiDevice;
+        if (SUCCEEDED(hr)) hr = device_.As(&dxgiDevice);
+        if (SUCCEEDED(hr)) hr = d2dFactory_->CreateDevice(dxgiDevice.Get(), &d2dDevice_);
+        if (SUCCEEDED(hr)) {
+            hr = d2dDevice_->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &d2dContext_);
+        }
+        if (SUCCEEDED(hr)) {
+            hr = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                     reinterpret_cast<IUnknown**>(dwrite_.GetAddressOf()));
+        }
+        if (SUCCEEDED(hr)) {
+            hr = d2dContext_->CreateSolidColorBrush(D2D1::ColorF(kText), &brush_);
+        }
+        if (FAILED(hr)) {
+            Log(L"The on-screen controls could not start (%s). Keys still work.",
+                HrToString(hr).c_str());
+            overlayFailed_ = true;
+            ReleaseOverlay();
+            return false;
+        }
+        d2dContext_->SetDpi(96.0f, 96.0f);  // draw in pixels; the layout handles scaling
+        d2dContext_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    }
+    if (!d2dTarget_) {
+        ComPtr<IDXGISurface> surface;
+        HRESULT hr = swapChain_->GetBuffer(0, IID_PPV_ARGS(&surface));
+        const D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(
+            D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96.0f, 96.0f);
+        if (SUCCEEDED(hr)) {
+            hr = d2dContext_->CreateBitmapFromDxgiSurface(surface.Get(), &props, &d2dTarget_);
+        }
+        if (FAILED(hr)) return false;
+        d2dContext_->SetTarget(d2dTarget_.Get());
+    }
+    if (scale != textScale_ && !CreateTextFormats(scale)) return false;
+    return true;
+}
+
+bool Renderer::CreateTextFormats(float scale) {
+    text_ = TextFormats{};
+    textScale_ = 0.0f;
+    if (!ellipsis_) {
+        // Any format works for making the "..." sign.
+        ComPtr<IDWriteTextFormat> base;
+        if (FAILED(dwrite_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+                                             DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                             14.0f, L"", &base)) ||
+            FAILED(dwrite_->CreateEllipsisTrimmingSign(base.Get(), &ellipsis_))) {
+            return false;
+        }
+    }
+    auto make = [&](ComPtr<IDWriteTextFormat>& out, const wchar_t* family, float size,
+                    DWRITE_FONT_WEIGHT weight, DWRITE_TEXT_ALIGNMENT align, bool wrap) {
+        if (FAILED(dwrite_->CreateTextFormat(family, nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
+                                             DWRITE_FONT_STRETCH_NORMAL, size * scale, L"",
+                                             &out))) {
+            return false;
+        }
+        out->SetTextAlignment(align);
+        out->SetParagraphAlignment(wrap ? DWRITE_PARAGRAPH_ALIGNMENT_NEAR
+                                        : DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        out->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
+        if (!wrap) {
+            DWRITE_TRIMMING trimming = {DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+            out->SetTrimming(&trimming, ellipsis_.Get());
+        }
+        return true;
+    };
+    const wchar_t* ui = L"Segoe UI";
+    const wchar_t* icons = L"Segoe MDL2 Assets";
+    const bool ok =
+        make(text_.label, ui, 14.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, false) &&
+        make(text_.value, ui, 13.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING, false) &&
+        make(text_.section, ui, 11.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, false) &&
+        make(text_.note, ui, 12.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, false) &&
+        make(text_.title, ui, 20.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, false) &&
+        make(text_.status, ui, 13.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, false) &&
+        make(text_.icon, icons, 16.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, false) &&
+        make(text_.bigIcon, icons, 32.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, false) &&
+        make(text_.msgTitle, ui, 20.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, false) &&
+        make(text_.msgBody, ui, 14.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, true);
+    if (!ok) {
+        text_ = TextFormats{};
+        return false;
+    }
+    textScale_ = scale;
+    return true;
+}
+
+ID2D1SolidColorBrush* Renderer::Brush(UINT32 rgb, float alpha) {
+    brush_->SetColor(D2D1::ColorF(rgb, alpha));
+    return brush_.Get();
+}
+
+void Renderer::Text(const std::wstring& text, IDWriteTextFormat* format, const RectF& rect,
+                    UINT32 rgb, float alpha) {
+    if (text.empty() || rect.Width() <= 0 || rect.Height() <= 0) return;
+    d2dContext_->DrawText(text.c_str(), static_cast<UINT32>(text.size()), format, ToD2D(rect),
+                          Brush(rgb, alpha), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+}
+
+void Renderer::DrawOverlay(const OverlayState& overlay, float barOpacity) {
+    const float scale = WindowScale(hwnd_);
+    if (!EnsureOverlayResources(scale)) return;
+    const OverlayLayout layout =
+        LayoutOverlay(static_cast<float>(backWidth_), static_cast<float>(backHeight_), scale,
+                      overlay.rows, overlay.scroll);
+
+    d2dContext_->BeginDraw();
+    d2dContext_->SetTransform(D2D1::Matrix3x2F::Identity());
+    if (!overlay.messageTitle.empty()) DrawMessage(overlay, scale);
+    if (overlay.panelOpen) {
+        DrawPanel(layout, overlay);
+    } else if (barOpacity > 0.0f) {
+        DrawBar(layout, overlay, barOpacity);
+    }
+    const HRESULT hr = d2dContext_->EndDraw();
+    if (hr == static_cast<HRESULT>(D2DERR_RECREATE_TARGET)) {
+        ReleaseOverlay();  // made again on the next draw
+    } else if (FAILED(hr)) {
+        ReleaseOverlayTarget();
+    }
+}
+
+void Renderer::DrawBar(const OverlayLayout& l, const OverlayState& o, float opacity) {
+    const float s = l.scale;
+    const float radius = l.bar.Height() / 2;
+    const D2D1_ROUNDED_RECT pill = D2D1::RoundedRect(ToD2D(l.bar), radius, radius);
+    d2dContext_->FillRoundedRectangle(pill, Brush(kSurface, 0.88f * opacity));
+    d2dContext_->DrawRoundedRectangle(pill, Brush(0xFFFFFF, 0.10f * opacity), 1.0f * s);
+
+    Text(o.status.empty() ? std::wstring(L"Lagless Lumo") : o.status, text_.status.Get(),
+         l.barStatus, kText, 0.85f * opacity);
+
+    for (int i = 0; i < kBarButtonCount; ++i) {
+        const RectF& b = l.barButtons[i];
+        const wchar_t* icon = kIconSettings;
+        float alpha = 1.0f;
+        if (i == kBarFullscreen) icon = o.fullscreen ? kIconWindowed : kIconFullscreen;
+        if (i == kBarMute) {
+            icon = (o.muted || !o.soundAvailable) ? kIconMute : kIconVolume;
+            if (!o.soundAvailable) alpha = 0.4f;
+        }
+        if (o.hoverButton == i && alpha == 1.0f) {
+            const float r = b.Width() / 2;
+            d2dContext_->FillEllipse(
+                D2D1::Ellipse(D2D1::Point2F(b.left + r, b.top + r), r, r),
+                Brush(0xFFFFFF, 0.12f * opacity));
+        }
+        Text(icon, text_.icon.Get(), b, kText, alpha * opacity);
+    }
+}
+
+void Renderer::DrawPanel(const OverlayLayout& l, const OverlayState& o) {
+    const float s = l.scale;
+    d2dContext_->FillRectangle(ToD2D(l.panel), Brush(kSurface, 0.95f));
+    d2dContext_->DrawLine(D2D1::Point2F(l.panel.left + 0.5f, 0.0f),
+                          D2D1::Point2F(l.panel.left + 0.5f, l.panel.bottom),
+                          Brush(0xFFFFFF, 0.08f), 1.0f);
+
+    Text(L"Settings", text_.title.Get(), l.panelTitle, kText, 1.0f);
+    if (o.hoverClose) {
+        const float r = l.panelClose.Width() / 2;
+        d2dContext_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(l.panelClose.left + r,
+                                                             l.panelClose.top + r), r, r),
+                                 Brush(0xFFFFFF, 0.10f));
+    }
+    Text(kIconClose, text_.icon.Get(), l.panelClose, kText, 0.9f);
+
+    d2dContext_->PushAxisAlignedClip(ToD2D(l.panelContent), D2D1_ANTIALIAS_MODE_ALIASED);
+    for (size_t i = 0; i < o.rows.size() && i < l.rows.size(); ++i) {
+        const PanelRow& row = o.rows[i];
+        const RectF& r = l.rows[i];
+        if (r.bottom < l.panelContent.top || r.top > l.panelContent.bottom) continue;
+        const float dim = row.enabled ? 1.0f : 0.4f;
+        const bool hover = static_cast<int>(i) == o.hoverRow && row.enabled && row.command != 0;
+        if (hover) {
+            d2dContext_->FillRoundedRectangle(D2D1::RoundedRect(ToD2D(r), 8.0f * s, 8.0f * s),
+                                              Brush(0xFFFFFF, 0.07f));
+        }
+        RectF inner = {r.left + 12.0f * s, r.top, r.right - 12.0f * s, r.bottom};
+
+        switch (row.kind) {
+            case PanelRow::Kind::Section: {
+                RectF t = inner;
+                t.top += 10.0f * s;
+                Text(row.label, text_.section.Get(), t, kTextDim, 1.0f);
+                break;
+            }
+            case PanelRow::Kind::Choice: {
+                RectF chevron = {inner.right - 20.0f * s, r.top, inner.right, r.bottom};
+                Text(row.on ? kIconChevronDown : kIconChevronRight, text_.icon.Get(), chevron,
+                     kTextDim, dim);
+                const float split = inner.left + inner.Width() * 0.38f;
+                Text(row.label, text_.label.Get(), {inner.left, r.top, split, r.bottom}, kText,
+                     dim);
+                Text(row.value, text_.value.Get(),
+                     {split + 8.0f * s, r.top, chevron.left - 8.0f * s, r.bottom}, kTextDim, dim);
+                break;
+            }
+            case PanelRow::Kind::Option: {
+                RectF check = {inner.left + 6.0f * s, r.top, inner.left + 26.0f * s, r.bottom};
+                if (row.on) Text(kIconCheck, text_.icon.Get(), check, kAccent, dim);
+                Text(row.label, text_.label.Get(),
+                     {check.right + 10.0f * s, r.top, inner.right, r.bottom},
+                     row.on ? kAccent : kText, dim);
+                break;
+            }
+            case PanelRow::Kind::Toggle: {
+                const float w = 40.0f * s, h = 22.0f * s;
+                const RectF track = {inner.right - w, r.top + (r.Height() - h) / 2, inner.right,
+                                     r.top + (r.Height() + h) / 2};
+                d2dContext_->FillRoundedRectangle(
+                    D2D1::RoundedRect(ToD2D(track), h / 2, h / 2),
+                    Brush(row.on ? kAccent : kTrackOff, dim));
+                const float knob = h / 2 - 3.0f * s;
+                const float cx = row.on ? track.right - h / 2 : track.left + h / 2;
+                d2dContext_->FillEllipse(
+                    D2D1::Ellipse(D2D1::Point2F(cx, track.top + h / 2), knob, knob),
+                    Brush(row.on ? kSurface : kText, dim));
+                Text(row.value, text_.value.Get(),
+                     {track.left - 60.0f * s, r.top, track.left - 12.0f * s, r.bottom}, kTextDim,
+                     dim);
+                Text(row.label, text_.label.Get(),
+                     {inner.left, r.top, track.left - 64.0f * s, r.bottom}, kText, dim);
+                break;
+            }
+            case PanelRow::Kind::Action:
+                Text(row.label, text_.label.Get(), inner, kDanger, dim);
+                break;
+            case PanelRow::Kind::Note:
+                Text(row.label, text_.note.Get(), inner, kTextDim, 1.0f);
+                break;
+        }
+    }
+    d2dContext_->PopAxisAlignedClip();
+
+    // A thin scroll bar when the rows do not all fit.
+    const float maxScroll = l.MaxScroll();
+    if (maxScroll > 0.0f) {
+        const float trackH = l.panelContent.Height();
+        const float thumbH = std::max(24.0f * s, trackH * trackH / l.contentHeight);
+        const float top = l.panelContent.top + (trackH - thumbH) * (o.scroll / maxScroll);
+        const RectF thumb = {l.panel.right - 6.0f * s, top, l.panel.right - 3.0f * s,
+                             top + thumbH};
+        d2dContext_->FillRoundedRectangle(
+            D2D1::RoundedRect(ToD2D(thumb), 1.5f * s, 1.5f * s), Brush(0xFFFFFF, 0.25f));
+    }
+}
+
+void Renderer::DrawMessage(const OverlayState& o, float scale) {
+    const float s = scale;
+    const float winW = static_cast<float>(backWidth_);
+    const float winH = static_cast<float>(backHeight_);
+    const float cardW = std::min(520.0f * s, winW - 48.0f * s);
+    if (cardW <= 0.0f) return;
+    const float textW = cardW - 56.0f * s;
+
+    float bodyH = 0.0f;
+    if (!o.messageBody.empty()) {
+        ComPtr<IDWriteTextLayout> layout;
+        if (SUCCEEDED(dwrite_->CreateTextLayout(o.messageBody.c_str(),
+                                                static_cast<UINT32>(o.messageBody.size()),
+                                                text_.msgBody.Get(), textW, 1000.0f * s,
+                                                &layout))) {
+            DWRITE_TEXT_METRICS m = {};
+            if (SUCCEEDED(layout->GetMetrics(&m))) bodyH = m.height;
+        }
+    }
+    const float iconH = 44.0f * s, titleH = 32.0f * s;
+    const float cardH = 28.0f * s + iconH + titleH + (bodyH > 0 ? 8.0f * s + bodyH : 0) + 28.0f * s;
+    RectF card;
+    card.left = (winW - cardW) / 2;
+    card.right = card.left + cardW;
+    card.top = std::max(0.0f, (winH - cardH) / 2);
+    card.bottom = card.top + cardH;
+    const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(ToD2D(card), 16.0f * s, 16.0f * s);
+    d2dContext_->FillRoundedRectangle(rr, Brush(kSurface, 0.92f));
+    d2dContext_->DrawRoundedRectangle(rr, Brush(0xFFFFFF, 0.08f), 1.0f * s);
+
+    float y = card.top + 28.0f * s;
+    Text(kIconMonitor, text_.bigIcon.Get(), {card.left, y, card.right, y + iconH}, kAccent, 1.0f);
+    y += iconH;
+    Text(o.messageTitle, text_.msgTitle.Get(),
+         {card.left + 28.0f * s, y, card.right - 28.0f * s, y + titleH}, kText, 1.0f);
+    y += titleH + 8.0f * s;
+    if (bodyH > 0) {
+        Text(o.messageBody, text_.msgBody.Get(),
+             {card.left + 28.0f * s, y, card.right - 28.0f * s, y + bodyH + 2.0f * s}, kTextDim,
+             1.0f);
+    }
 }
 
 }  // namespace lumo
