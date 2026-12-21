@@ -52,3 +52,9 @@ Update the relevant roadmap tasks as work progresses. Record the build, test set
 results, regressions and next step. Link benchmark evidence before checking a performance or
 quality task. Distinguish measurements from simulations and targets. If a test could not run,
 say what remains unverified and leave that item open.
+
+## After pushing
+
+Always open a GitHub pull request after pushing a topic branch. If the branch already has
+an open PR, use it for follow-up pushes. Default to a draft targeting `main` unless the user
+specifies otherwise. Include the checks performed and share the PR link with the user.
