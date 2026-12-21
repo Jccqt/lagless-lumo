@@ -262,6 +262,10 @@ between two real pictures, and shows a made-up picture halfway between them in t
   for example `smooth: game 30 fps, +30 made/s, real frames +16.8 ms`.
 - **What can look odd:** thin things moving fast against a busy background, and the edges of
   objects that uncover what's behind them, can wobble a little. A still HUD stays sharp.
+- **Sound comes about 17 ms before the picture** while Smooth mode is working, because only the
+  picture waits. Most people can't notice a gap that small.
+- **If your graphics card can't run it** (older than Direct3D 11), Smooth mode and FSR 1 stay off by
+  themselves and the log says why.
 - **Settings file:** `SmoothMode=1`.
 - **Command line:** `--smooth`.
 

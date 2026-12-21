@@ -108,6 +108,16 @@ ComPtr<ID3DBlob> Compile(const char* entry, const char* target) {
     return code;
 }
 
+}  // namespace
+
+bool CheckRendererShaders() {
+    return Compile("FullscreenVS", "vs_4_0") && Compile("Nv12ScalePS", "ps_4_0") &&
+           Compile("Yuy2PS", "ps_4_0") && Compile("CopyPS", "ps_4_0") &&
+           Compile("Nv12ToRgbPS", "ps_4_0");
+}
+
+namespace {
+
 void CopyRows(BYTE* dst, UINT dstPitch, const BYTE* src, LONG srcPitch, UINT rowBytes,
               UINT rows) {
     if (srcPitch > 0 && static_cast<UINT>(srcPitch) == dstPitch && dstPitch == rowBytes) {

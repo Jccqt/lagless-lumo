@@ -23,6 +23,9 @@
 
 namespace lumo {
 
+// Compiles the renderer's own shaders without a GPU device, for --self-test.
+bool CheckRendererShaders();
+
 class Renderer {
 public:
     bool Init(HWND hwnd);
@@ -92,7 +95,11 @@ private:
     bool MapStaging(int& slot, D3D11_MAPPED_SUBRESOURCE& mapped);
     void UpdateConstants();
     void ConvertToRgb();
-    bool NeedsRgb() const { return smooth_.load() || upscaler_.load() != 0; }
+    // A feature whose shaders could not start falls back to the plain path.
+    bool NeedsRgb() const {
+        return (smooth_.load() && !frameGen_.Failed()) ||
+               (upscaler_.load() != 0 && !upscalerPass_.Failed());
+    }
     void ResetPipelineState();
 
     // Overlay drawing (Direct2D and DirectWrite on the same GPU device).

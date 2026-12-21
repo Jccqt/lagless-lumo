@@ -13,6 +13,7 @@
 
 #include "frame_gen.h"
 #include "log.h"
+#include "renderer.h"
 #include "shader_compile.h"
 #include "upscaler.h"
 
@@ -307,6 +308,7 @@ int RunSelfTest() {
         return 1;
     }
 
+    Expect(CheckRendererShaders(), L"Renderer: the video shaders compile (NV12, YUY2, RGB)");
     TestSmoothMode(device.Get(), context.Get(), vs.Get(), sampler.Get(), 8, 0, true);
     TestSmoothMode(device.Get(), context.Get(), vs.Get(), sampler.Get(), -6, 10, false);
     TestSmoothMode(device.Get(), context.Get(), vs.Get(), sampler.Get(), 40, -16, false);

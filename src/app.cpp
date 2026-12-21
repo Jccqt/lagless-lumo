@@ -524,6 +524,7 @@ void App::RenderLoop() {
     bool smoothWasOn = false;
     LONGLONG heldArrival = 0;     // arrival of the real frame waiting for its slot
     bool presentingHeld = false;  // the next present shows a real frame that waited
+    bool presentingInBetween = false;  // the next present shows an in-between frame
     // If the repeat that should carry a waiting real frame is late, show the
     // real frame anyway after 1.5 captures.
     const LONGLONG holdTimeout = qpcFrequency_.QuadPart * 25 / 1000;
@@ -657,6 +658,7 @@ void App::RenderLoop() {
             lastNewGrid = LumaGrid{};
             renderer_.ForgetSmooth();
             presentingHeld = false;
+            presentingInBetween = false;
             redraw = true;
             smoothWasOn = smoothOn;
         }
@@ -668,9 +670,11 @@ void App::RenderLoop() {
                 renderer_.ShowInBetween(false);  // the real frame is already on the GPU
                 if (pending) framesOverwritten_++;
                 pending = true;
-                arrival = heldArrival;
-                taken = uploaded = now.QuadPart;
+                // The wait is counted in Smooth mode's own figures, not in
+                // the app's delay steps.
+                arrival = taken = uploaded = now.QuadPart;
                 presentingHeld = true;
+                presentingInBetween = false;
             }
         }
 
@@ -704,12 +708,13 @@ void App::RenderLoop() {
                             uploaded = t.QuadPart;  // making the in-between frame counts as copy time
                         }
                         renderer_.ShowInBetween(inBetween);
-                        if (inBetween) heldArrival = frame.arrivalQpc;
+                        presentingInBetween = inBetween;
                         // The repeat right after an in-between frame shows the
                         // real frame, which waited for this slot.
                         presentingHeld = wasHolding && !isNew;
-                        if (!presentingHeld) heldArrival = inBetween ? heldArrival : 0;
-                        addSmooth(isNew, inBetween, -1.0);
+                        if (inBetween) heldArrival = frame.arrivalQpc;
+                        else if (!presentingHeld) heldArrival = 0;
+                        addSmooth(isNew, false, -1.0);
                     }
                 }
                 // The frame is on the GPU now. Handing its buffer back to Media
@@ -767,11 +772,13 @@ void App::RenderLoop() {
                 break;
             }
             QueryPerformanceCounter(&end);
+            if (pending && presentingInBetween) addSmooth(false, true, -1.0);
             if (pending && presentingHeld && heldArrival != 0) {
                 addSmooth(false, false, static_cast<double>(start.QuadPart - heldArrival) * toMs);
-                presentingHeld = false;
                 heldArrival = 0;
             }
+            presentingInBetween = false;
+            presentingHeld = false;
             if (smoothOn) smoothGpuMs_ = renderer_.SmoothGpuMs();
             if (pending) {
                 const double stages[kStageCount] = {
