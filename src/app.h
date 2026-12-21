@@ -51,6 +51,13 @@ struct SmoothStats {
     uint32_t held = 0;       // real frames that waited for their slot
     double holdSum = 0.0;    // how long they waited, ms
     double holdMax = 0.0;
+    // How the repeats were told apart, for the log.
+    uint32_t captures = 0;      // frames from the card
+    uint32_t repeats = 0;       // of those, repeats
+    uint32_t locked = 0;        // captured while following the 30 fps pattern
+    uint32_t made = 0;          // in-between frames made (shown or not)
+    double repeatDiffSum = 0.0; // average difference of repeats, in levels
+    double newDiffSum = 0.0;    // and of new frames
 };
 
 class App {

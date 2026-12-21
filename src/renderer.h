@@ -97,8 +97,14 @@ private:
     void ConvertToRgb();
     // A feature whose shaders could not start falls back to the plain path.
     bool NeedsRgb() const {
-        return (smooth_.load() && !frameGen_.Failed()) ||
-               (upscaler_.load() != 0 && !upscalerPass_.Failed());
+        return (smooth_.load() && !frameGen_.Failed()) || UpscalerActive();
+    }
+    // FSR 1 only runs when the window shows the video bigger than it is.
+    // At the same size or smaller there is nothing to enlarge, and
+    // sharpening alone only makes edges and HUD text look rough.
+    bool Enlarging() const;
+    bool UpscalerActive() const {
+        return upscaler_.load() != 0 && !upscalerPass_.Failed() && Enlarging();
     }
     void ResetPipelineState();
 
@@ -168,6 +174,7 @@ private:
     bool showInBetween_ = false;
     std::atomic<bool> smooth_{false};
     std::atomic<int> upscaler_{0};
+    bool upscalerWasActive_ = false;  // for the log, render thread only
     FrameGenerator frameGen_;
     Upscaler upscalerPass_;
     int constantsRange_ = -1;  // color range the constant buffer holds; -1 = not set

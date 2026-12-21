@@ -525,6 +525,9 @@ void App::RenderLoop() {
     LONGLONG heldArrival = 0;     // arrival of the real frame waiting for its slot
     bool presentingHeld = false;  // the next present shows a real frame that waited
     bool presentingInBetween = false;  // the next present shows an in-between frame
+    // The real frame's slot came before its in-between frame reached the
+    // screen (vsync was still waiting): show the real one right after it.
+    bool realQueued = false;
     // If the repeat that should carry a waiting real frame is late, show the
     // real frame anyway after 1.5 captures.
     const LONGLONG holdTimeout = qpcFrequency_.QuadPart * 25 / 1000;
@@ -538,6 +541,17 @@ void App::RenderLoop() {
                 st->holdSum += holdMs;
                 st->holdMax = std::max(st->holdMax, holdMs);
             }
+        }
+    };
+
+    auto addDetect = [&](bool isNew, bool locked, double diff, bool made) {
+        std::lock_guard<std::mutex> lock(statsMutex_);
+        for (SmoothStats* st : {&titleSmooth_, &logSmooth_}) {
+            st->captures++;
+            if (!isNew) st->repeats++;
+            if (locked) st->locked++;
+            if (made) st->made++;
+            (isNew ? st->newDiffSum : st->repeatDiffSum) += diff;
         }
     };
 
@@ -659,6 +673,7 @@ void App::RenderLoop() {
             renderer_.ForgetSmooth();
             presentingHeld = false;
             presentingInBetween = false;
+            realQueued = false;
             redraw = true;
             smoothWasOn = smoothOn;
         }
@@ -667,6 +682,7 @@ void App::RenderLoop() {
             QueryPerformanceCounter(&now);
             if (now.QuadPart - heldArrival >= holdTimeout) {
                 pacer.Release();
+                realQueued = false;
                 renderer_.ShowInBetween(false);  // the real frame is already on the GPU
                 if (pending) framesOverwritten_++;
                 pending = true;
@@ -684,10 +700,12 @@ void App::RenderLoop() {
                 LARGE_INTEGER t;
                 QueryPerformanceCounter(&t);
                 const LONGLONG takenNow = t.QuadPart;
+                // An in-between frame still waiting for the screen.
+                const bool inBetweenWaiting = smoothOn && presentingInBetween && pending;
                 if (renderer_.UploadFrame(frame, smoothOn ? &captureGrid : nullptr)) {
                     QueryPerformanceCounter(&t);
-                    if (pending) framesOverwritten_++;  // the screen never showed it
-                    pending = true;
+                    bool deferred = false;
+                    const LONGLONG keptStamps[3] = {arrival, taken, uploaded};
                     arrival = frame.arrivalQpc;
                     taken = takenNow;
                     uploaded = t.QuadPart;
@@ -707,14 +725,29 @@ void App::RenderLoop() {
                             QueryPerformanceCounter(&t);
                             uploaded = t.QuadPart;  // making the in-between frame counts as copy time
                         }
-                        renderer_.ShowInBetween(inBetween);
-                        presentingInBetween = inBetween;
-                        // The repeat right after an in-between frame shows the
-                        // real frame, which waited for this slot.
-                        presentingHeld = wasHolding && !isNew;
-                        if (inBetween) heldArrival = frame.arrivalQpc;
-                        else if (!presentingHeld) heldArrival = 0;
+                        if (!isNew && wasHolding && inBetweenWaiting) {
+                            // Keep the in-between frame; the real one follows it.
+                            deferred = true;
+                            realQueued = true;
+                            arrival = keptStamps[0];  // the stamps stay the in-between frame's
+                            taken = keptStamps[1];
+                            uploaded = keptStamps[2];
+                        } else {
+                            renderer_.ShowInBetween(inBetween);
+                            presentingInBetween = inBetween;
+                            realQueued = false;
+                            // The repeat right after an in-between frame shows the
+                            // real frame, which waited for this slot.
+                            presentingHeld = wasHolding && !isNew;
+                            if (inBetween) heldArrival = frame.arrivalQpc;
+                            else if (!presentingHeld) heldArrival = 0;
+                        }
                         addSmooth(isNew, false, -1.0);
+                        addDetect(isNew, pacer.Locked(), diff.valid ? diff.mean : 0.0, inBetween);
+                    }
+                    if (!deferred) {
+                        if (pending) framesOverwritten_++;  // the screen never showed it
+                        pending = true;
                     }
                 }
                 // The frame is on the GPU now. Handing its buffer back to Media
@@ -803,6 +836,15 @@ void App::RenderLoop() {
             pending = false;
             redraw = false;
             holdVblank = 0;
+            if (realQueued) {
+                // The real frame waited behind its in-between frame: it goes next.
+                realQueued = false;
+                renderer_.ShowInBetween(false);
+                pending = true;
+                presentingHeld = true;
+                // Counted in Smooth mode's own figures, not the app's delay steps.
+                arrival = taken = uploaded = end.QuadPart;
+            }
         }
         // A screenshot gets the frame just taken; the copy happens on its own thread.
         if (retired && screenshot_.Wanted()) screenshot_.Offer(retired.Get(), retiredFormat);
@@ -941,7 +983,7 @@ void App::BuildPanelRows() {
             if (expanded_ == kCmdExpandUpscaler) {
                 add(Kind::Option, L"Off (plain scaling)", L"",
                     options_.upscaler == UpscalerKind::Off, kCmdUpscalerOff);
-                add(Kind::Option, L"FSR 1 (sharper edges, under 1 ms of GPU work)", L"",
+                add(Kind::Option, L"FSR 1 (only when the window is bigger than the video)", L"",
                     options_.upscaler == UpscalerKind::Fsr1, kCmdUpscalerFsr1);
                 add(Kind::Option, L"FSR 1, extra sharp", L"",
                     options_.upscaler == UpscalerKind::Fsr1Sharp, kCmdUpscalerFsr1Sharp);
@@ -1483,6 +1525,9 @@ void App::SetUpscaler(UpscalerKind kind) {
     renderer_.SetUpscaler(kind);
     SaveSettings(saved_);
     Log(L"Upscaling: %s.", UpscalerIniName(kind));
+    if (kind != UpscalerKind::Off) {
+        ShowToast(L"FSR 1 on. It works when the window shows the video bigger than it is.");
+    }
     WakeRenderThread();  // redraw now, even with the video paused
 }
 
@@ -1666,6 +1711,13 @@ void App::LogDelay() {
             L"waited avg %.2f ms, max %.2f ms for their slot; in-between frame GPU time %.2f ms.",
             sm.newFrames, sm.inBetween, sm.held ? sm.holdSum / sm.held : 0.0, sm.holdMax,
             gpuMs);
+        const uint32_t news = sm.captures - sm.repeats;
+        Log(L"Smooth mode detection, last 10 s: %u captures, %u repeats (avg difference %.2f "
+            L"levels), %u new (avg %.2f); following the 30 fps pattern %.0f%% of the time; %u "
+            L"in-between frames made.",
+            sm.captures, sm.repeats, sm.repeats ? sm.repeatDiffSum / sm.repeats : 0.0, news,
+            news ? sm.newDiffSum / news : 0.0,
+            sm.captures ? 100.0 * sm.locked / sm.captures : 0.0, sm.made);
     }
     if (s.frames == 0) return;
     const double n = static_cast<double>(s.frames);
