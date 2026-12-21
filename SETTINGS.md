@@ -49,6 +49,8 @@ twice.
 | [Game preset](#game-preset) | None | | Display | `Preset` |
 | [Vsync](#vsync) | Off | V | Display | `Vsync` |
 | [Present just before refresh](#present-just-before-refresh) | Off | | Display | `PresentJustInTime` |
+| [Upscaling](#upscaling) | Off | | Display | `Upscaler` |
+| [Smooth mode](#smooth-mode) | Off | | Display | `SmoothMode` |
 | [Fullscreen](#fullscreen) | Off | F | Display | (not saved) |
 | [Start in fullscreen](#start-in-fullscreen) | Off | | Display | `StartFullscreen` |
 | [Stats in the title bar](#stats-in-the-title-bar) | On | I | Display | `ShowStats` |
@@ -228,6 +230,40 @@ then handed over. If a newer frame arrives while it waits, the newer one is show
   there for people who want to try it.
 - **Turn it off when:** you notice stutter, or the log shows many misses.
 - **Settings file:** `PresentJustInTime=1`.
+
+### Upscaling
+
+**What it does:** sharpens the picture when the window is bigger than the video, for example a
+1080p capture on a 1440p or 4K screen. It uses AMD FSR 1, which finds edges and keeps them crisp
+instead of letting them go soft, then sharpens a little.
+
+- **Default:** off (plain smooth scaling, as before).
+- **Choices:** **Off**, **FSR 1**, and **FSR 1, extra sharp**.
+- **It can't add detail the console never sent.** It makes edges look cleaner, not like a
+  higher-resolution game. When the window is the same size as the video or smaller, only the
+  sharpening step does anything.
+- **Effect on delay:** no frames wait for it. It's under 1 ms of work for the graphics card.
+- **Settings file:** `Upscaler=fsr1` (or `off`, `fsr1-sharp`).
+- **Command line:** `--upscaler fsr1`.
+
+### Smooth mode
+
+**What it does:** makes 30 fps games look like 60 fps. Many Switch games run at 30 fps, and the
+console sends each picture twice. Smooth mode spots the repeats, guesses how everything moved
+between two real pictures, and shows a made-up picture halfway between them in the repeat's place.
+
+- **Default:** off.
+- **Effect on delay:** real pictures show **about 17 ms later** (one frame of the capture card),
+  plus about 1 ms of work for the graphics card. That's the price of any in-between frame: it can
+  only be made once the next real picture has arrived. Keep it off for fast games where timing
+  matters, like Smash, Splatoon or Mario Kart.
+- **It only works on 30 fps games.** A 60 fps game has no repeats, so Smooth mode stays out of the
+  way, and so it does for games that run unevenly or below 30. The title bar shows what it's doing,
+  for example `smooth: game 30 fps, +30 made/s, real frames +16.8 ms`.
+- **What can look odd:** thin things moving fast against a busy background, and the edges of
+  objects that uncover what's behind them, can wobble a little. A still HUD stays sharp.
+- **Settings file:** `SmoothMode=1`.
+- **Command line:** `--smooth`.
 
 ### Fullscreen
 
