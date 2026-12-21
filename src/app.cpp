@@ -46,6 +46,7 @@ enum : UINT {
     kCmdJustInTime,
     kCmdSmooth,
     kCmdSmoothFluid,
+    kCmdSmoothPrecise,
     kCmdRestore,
     kCmdExpandDevice = 5000,  // open or close a list in the panel
     kCmdExpandFormat,
@@ -205,6 +206,7 @@ int App::Run() {
     smooth_ = options_.smooth;
     renderer_.SetSmooth(options_.smooth);
     renderer_.SetSmoothFluid(options_.smoothFluid);
+    renderer_.SetSmoothPrecise(options_.smoothPrecise);
     renderer_.SetRestore(options_.restore);
 
     // Settings can also be opened from the window's system menu (Alt+Space).
@@ -869,7 +871,7 @@ void App::RenderLoop() {
 
 namespace {
 
-enum PanelTab { kTabVideo, kTabSound, kTabDisplay, kTabRecord, kTabKeys, kTabCount };
+enum PanelTab { kTabVideo, kTabSound, kTabDisplay, kTabRecord, kTabKeys, kTabLabs, kTabCount };
 
 const wchar_t* UpscalerLabel(UpscalerKind kind) {
     switch (kind) {
@@ -878,8 +880,8 @@ const wchar_t* UpscalerLabel(UpscalerKind kind) {
         default: return L"Off";
     }
 }
-const wchar_t* const kTabNames[kTabCount] = {L"Video", L"Sound", L"Display", L"Recording",
-                                             L"Hotkeys"};
+const wchar_t* const kTabNames[kTabCount] = {L"Video",     L"Sound",   L"Display",
+                                             L"Recording", L"Hotkeys", L"Labs"};
 
 }  // namespace
 
@@ -983,22 +985,6 @@ void App::BuildPanelRows() {
                 renderer_.Vsync(), kCmdVsync);
             add(Kind::Toggle, L"Present just before refresh (vsync only)", L"",
                 options_.justInTime, kCmdJustInTime, renderer_.Vsync());
-            add(Kind::Choice, L"Upscaling", UpscalerLabel(options_.upscaler),
-                expanded_ == kCmdExpandUpscaler, kCmdExpandUpscaler);
-            if (expanded_ == kCmdExpandUpscaler) {
-                add(Kind::Option, L"Off (plain scaling)", L"",
-                    options_.upscaler == UpscalerKind::Off, kCmdUpscalerOff);
-                add(Kind::Option, L"FSR 1 (only when the window is bigger than the video)", L"",
-                    options_.upscaler == UpscalerKind::Fsr1, kCmdUpscalerFsr1);
-                add(Kind::Option, L"FSR 1, extra sharp", L"",
-                    options_.upscaler == UpscalerKind::Fsr1Sharp, kCmdUpscalerFsr1Sharp);
-            }
-            add(Kind::Toggle, L"Restore: sharper 720p games (undoes the Switch's stretch)", L"",
-                options_.restore, kCmdRestore);
-            add(Kind::Toggle, L"Smooth mode: 30 fps games at 60 (adds about 17 ms)", L"",
-                options_.smooth, kCmdSmooth);
-            add(Kind::Toggle, L"Smooth mode: fluid look (blends what it can't follow)", L"",
-                options_.smoothFluid, kCmdSmoothFluid, options_.smooth);
             add(Kind::Toggle, L"Fullscreen", KeyText(HotkeyAction::Fullscreen), fullscreen_,
                 kCmdFullscreen);
             add(Kind::Toggle, L"Start in fullscreen", L"", options_.fullscreen,
@@ -1039,6 +1025,28 @@ void App::BuildPanelRows() {
             add(Kind::Note, L"named with the date and time.");
             break;
         }
+        case kTabLabs: {
+            add(Kind::Note, L"Experiments. The log shows their GPU cost.");
+            add(Kind::Choice, L"Upscaling", UpscalerLabel(options_.upscaler),
+                expanded_ == kCmdExpandUpscaler, kCmdExpandUpscaler);
+            if (expanded_ == kCmdExpandUpscaler) {
+                add(Kind::Option, L"Off (plain scaling)", L"",
+                    options_.upscaler == UpscalerKind::Off, kCmdUpscalerOff);
+                add(Kind::Option, L"FSR 1 (only when the window is bigger than the video)", L"",
+                    options_.upscaler == UpscalerKind::Fsr1, kCmdUpscalerFsr1);
+                add(Kind::Option, L"FSR 1, extra sharp", L"",
+                    options_.upscaler == UpscalerKind::Fsr1Sharp, kCmdUpscalerFsr1Sharp);
+            }
+            add(Kind::Toggle, L"Restore: sharper 720p games (undoes the Switch's stretch)", L"",
+                options_.restore, kCmdRestore);
+            add(Kind::Toggle, L"Smooth mode: 30 fps games at 60 (adds about 17 ms)", L"",
+                options_.smooth, kCmdSmooth);
+            add(Kind::Toggle, L"Smooth mode: fluid look (blends what it can't follow)", L"",
+                options_.smoothFluid, kCmdSmoothFluid, options_.smooth);
+            add(Kind::Toggle, L"Smooth mode: precise motion (checked per-pixel motion)", L"",
+                options_.smoothPrecise, kCmdSmoothPrecise, options_.smooth);
+            break;
+        }
         case kTabKeys: {
             for (int i = 0; i < kHotkeyCount; ++i) {
                 const auto action = static_cast<HotkeyAction>(i);
@@ -1062,7 +1070,7 @@ void App::BuildPanelRows() {
     GetClientRect(hwnd_, &rc);
     const OverlayLayout layout =
         LayoutOverlay(static_cast<float>(rc.right), static_cast<float>(rc.bottom),
-                      WindowScale(hwnd_), ui_.tabs.size(), rows, 0.0f);
+                      WindowScale(hwnd_), ui_.tabs, rows, 0.0f);
     ui_.scroll = std::clamp(ui_.scroll, 0.0f, layout.MaxScroll());
     if (ui_.hoverRow >= static_cast<int>(rows.size())) ui_.hoverRow = -1;
 }
@@ -1208,7 +1216,7 @@ OverlayLayout App::CurrentLayout() const {
     RECT rc = {};
     GetClientRect(hwnd_, &rc);
     return LayoutOverlay(static_cast<float>(rc.right), static_cast<float>(rc.bottom),
-                         WindowScale(hwnd_), ui_.panelOpen ? ui_.tabs.size() : 0, ui_.rows,
+                         WindowScale(hwnd_), ui_.panelOpen ? ui_.tabs : std::vector<std::wstring>{}, ui_.rows,
                          ui_.scroll);
 }
 
@@ -1481,6 +1489,15 @@ void App::HandleSettingsCommand(UINT command) {
                       ? L"Fluid look: what Smooth mode can't follow is blended (can ghost)."
                       : L"Clean look: what Smooth mode can't follow shows the real frame.");
         WakeRenderThread();
+    } else if (command == kCmdSmoothPrecise) {
+        options_.smoothPrecise = saved_.smoothPrecise = !options_.smoothPrecise;
+        renderer_.SetSmoothPrecise(options_.smoothPrecise);
+        SaveSettings(saved_);
+        Log(L"Smooth mode motion: %s.", options_.smoothPrecise ? L"precise" : L"blocks only");
+        ShowToast(options_.smoothPrecise
+                      ? L"Precise motion on: follows per-pixel motion where it checks out."
+                      : L"Precise motion off: block motion only, as before.");
+        WakeRenderThread();
     } else if (command == kCmdRestore) {
         options_.restore = saved_.restore = !options_.restore;
         renderer_.SetRestore(options_.restore);
@@ -1531,6 +1548,7 @@ void App::HandleSettingsCommand(UINT command) {
         smooth_ = options_.smooth;
         renderer_.SetSmooth(options_.smooth);
         renderer_.SetSmoothFluid(options_.smoothFluid);
+        renderer_.SetSmoothPrecise(options_.smoothPrecise);
         renderer_.SetRestore(options_.restore);
         Log(L"Settings reset to defaults.");
         RequestRestart();

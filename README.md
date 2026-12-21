@@ -68,7 +68,8 @@ Nothing is installed. To remove it, delete the folder.
 **Every key can be changed** in Settings > Hotkeys. None of the defaults use the F1 to F12 keys,
 since not every keyboard has them.
 
-**The settings** have five tabs: **Video**, **Sound**, **Display**, **Recording** and **Hotkeys**.
+**The settings** have six tabs: **Video**, **Sound**, **Display**, **Recording**, **Hotkeys** and
+**Labs** (picture experiments: upscaling, Restore and Smooth mode).
 The most used options come first. **[SETTINGS.md](SETTINGS.md) explains every setting** in plain
 words.
 

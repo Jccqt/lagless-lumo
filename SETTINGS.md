@@ -30,8 +30,8 @@ twice.
 
 - **The gear button** is always in the top-right corner of the window. In fullscreen it hides so
   nothing covers the game; press **Tab** (or your settings key) there instead.
-- **The panel** opens on the right side. It has five tabs: **Video**, **Sound**, **Display**,
-  **Recording** and **Hotkeys**. Click a tab, then click a row to change it. Press **Tab** or
+- **The panel** opens on the right side. It has six tabs: **Video**, **Sound**, **Display**,
+  **Recording**, **Hotkeys** and **Labs**. Click a tab, then click a row to change it. Press **Tab** or
   **Esc**, or click outside the panel, to close it.
 - **Command-line options** win over the settings file for one run. Run `LaglessLumo.exe --help` to
   see them all.
@@ -49,15 +49,16 @@ twice.
 | [Game preset](#game-preset) | None | | Display | `Preset` |
 | [Vsync](#vsync) | Off | V | Display | `Vsync` |
 | [Present just before refresh](#present-just-before-refresh) | Off | | Display | `PresentJustInTime` |
-| [Upscaling](#upscaling) | Off | | Display | `Upscaler` |
-| [Restore](#restore) | Off | | Display | `Restore` |
-| [Smooth mode](#smooth-mode) | Off | | Display | `SmoothMode` |
-| [Smooth mode: fluid look](#smooth-mode-fluid-look) | Off (clean) | | Display | `SmoothLook` |
 | [Fullscreen](#fullscreen) | Off | F | Display | (not saved) |
 | [Start in fullscreen](#start-in-fullscreen) | Off | | Display | `StartFullscreen` |
 | [Stats in the title bar](#stats-in-the-title-bar) | On | I | Display | `ShowStats` |
 | [Recording](#start-or-stop-recording) | | Ctrl+R | Recording | |
 | [Screenshot](#take-a-screenshot) | | P | Recording | |
+| [Upscaling](#upscaling) | Off | | Labs | `Upscaler` |
+| [Restore](#restore) | Off | | Labs | `Restore` |
+| [Smooth mode](#smooth-mode) | Off | | Labs | `SmoothMode` |
+| [Smooth mode: fluid look](#smooth-mode-fluid-look) | Off (clean) | | Labs | `SmoothLook` |
+| [Smooth mode: precise motion](#smooth-mode-precise-motion) | On | | Labs | `SmoothMotion` |
 | [When the window is minimized](#when-the-window-is-minimized) | Pause the recording | | Recording | `RecordWhenMinimized` |
 | [Save folder](#save-folder) | Next to the app | | Recording | `SaveFolder` |
 | [Hotkeys](#hotkeys) | See the table | | Hotkeys | `KeySettings`, `KeyFullscreen`, ... |
@@ -233,6 +234,49 @@ then handed over. If a newer frame arrives while it waits, the newer one is show
 - **Turn it off when:** you notice stutter, or the log shows many misses.
 - **Settings file:** `PresentJustInTime=1`.
 
+### Fullscreen
+
+**What it does:** fills the whole screen with the picture.
+
+- **Default:** off (a window).
+- **Change it when:** you play. Fullscreen is the fastest way to show the picture.
+- **Effect on delay:** lower. In fullscreen, Windows can hand each frame straight to the screen.
+- **Keys:** F or Alt+Enter to switch, Esc to leave. **Mouse:** double-click the picture.
+
+Fullscreen itself isn't remembered, so the app opens in a window unless
+[Start in fullscreen](#start-in-fullscreen) is on. In fullscreen, the mouse pointer and the gear
+button hide. Press Tab for the settings.
+
+### Start in fullscreen
+
+**What it does:** opens the app straight in fullscreen.
+
+- **Default:** off.
+- **Settings file:** `StartFullscreen=1`. **Command line:** `--fullscreen`.
+
+### Stats in the title bar
+
+**What it does:** shows live numbers in the window's title bar: the capture format, frame rates,
+skipped frames and the in-app delay.
+
+- **Default:** on.
+- **Effect on delay:** none.
+- **Key:** I. **Settings file:** `ShowStats=1` or `ShowStats=0`.
+
+The **in-app delay** is the time from a frame arriving from the card to it being handed to Windows.
+The card, the USB link and your monitor add their own delay on top, which no app can see.
+
+Every 10 seconds, the log file `lagless-lumo.log` notes the average delay, the worst 1% of frames,
+the highest delay, and which step the time went to. This is the most useful thing to attach to a
+bug report.
+
+---
+## Labs
+
+Picture experiments that run on the graphics card. All are off by default except precise
+motion, which only works while Smooth mode is on. The log shows what each one costs every 10
+seconds.
+
 ### Upscaling
 
 **What it does:** sharpens the picture when the window is bigger than the video, for example a
@@ -288,7 +332,8 @@ between two real pictures, and shows a made-up picture halfway between them in t
   shows every 10 seconds how many repeats it found and how much of the time it was working.
 - **How it guesses motion:** for every pixel it blends what the nearest block guesses show,
   weighting each by how near it is and how well it fits, so edges bend smoothly instead of
-  breaking into pieces.
+  breaking into pieces. With [precise motion](#smooth-mode-precise-motion) (on by default) it also
+  follows finer, per-pixel motion wherever that passes two checks.
 - **Where it can't tell how something moved,** the [look](#smooth-mode-fluid-look) decides: the
   clean look (the default) shows that area from the newer real picture, so nothing ghosts and that
   area just moves at 30 fps. If most of the picture can't be followed (a fast turn, a cut), the
@@ -317,43 +362,27 @@ tools do.
 - **Settings file:** `SmoothLook=fluid` (or `clean`).
 - **Command line:** `--smooth-look fluid`.
 
-### Fullscreen
+### Smooth mode: precise motion
 
-**What it does:** fills the whole screen with the picture.
+**What it does:** besides its block guesses, Smooth mode works out how every small patch of the
+picture moved, in both directions (older to newer, then newer to older). Where the two directions
+agree and the two real pictures, each moved halfway, look alike, it follows that finer motion, so
+edges and small moving parts stay sharper. Wherever those checks fail, it falls back to the block
+guesses, so it never breaks a character into pieces.
 
-- **Default:** off (a window).
-- **Change it when:** you play. Fullscreen is the fastest way to show the picture.
-- **Effect on delay:** lower. In fullscreen, Windows can hand each frame straight to the screen.
-- **Keys:** F or Alt+Enter to switch, Esc to leave. **Mouse:** double-click the picture.
+- **Default:** on (only matters while Smooth mode is on).
+- **How much it helps:** on 19 hard test frames from a Switch recording (two real pictures 66 ms
+  apart, twice the usual gap), it scored closer to the true middle picture in every one, by
+  about 0.3 dB in the fluid look and about 1 dB in the clean look. A modest gain, not a new kind of
+  picture: what a character uncovers, and very fast motion, still can't be followed from the
+  picture alone.
+- **Effect on delay:** no frames wait for it. It's extra work for the graphics card on each
+  in-between frame; the log shows Smooth mode's GPU time every 10 seconds.
+- **Change it when:** you want to compare with block motion only, or your graphics card is slow.
+- **Settings file:** `SmoothMotion=precise` (or `blocks`).
+- **Command line:** `--smooth-motion blocks`.
 
-Fullscreen itself isn't remembered, so the app opens in a window unless
-[Start in fullscreen](#start-in-fullscreen) is on. In fullscreen, the mouse pointer and the gear
-button hide. Press Tab for the settings.
 
-### Start in fullscreen
-
-**What it does:** opens the app straight in fullscreen.
-
-- **Default:** off.
-- **Settings file:** `StartFullscreen=1`. **Command line:** `--fullscreen`.
-
-### Stats in the title bar
-
-**What it does:** shows live numbers in the window's title bar: the capture format, frame rates,
-skipped frames and the in-app delay.
-
-- **Default:** on.
-- **Effect on delay:** none.
-- **Key:** I. **Settings file:** `ShowStats=1` or `ShowStats=0`.
-
-The **in-app delay** is the time from a frame arriving from the card to it being handed to Windows.
-The card, the USB link and your monitor add their own delay on top, which no app can see.
-
-Every 10 seconds, the log file `lagless-lumo.log` notes the average delay, the worst 1% of frames,
-the highest delay, and which step the time went to. This is the most useful thing to attach to a
-bug report.
-
----
 
 ## Recording
 

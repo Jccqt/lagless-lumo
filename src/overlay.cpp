@@ -25,8 +25,10 @@ UINT SettingsButtonSize(float scale) {
     return static_cast<UINT>(std::lround(40.0f * scale));
 }
 
-OverlayLayout LayoutOverlay(float width, float height, float scale, size_t tabCount,
+OverlayLayout LayoutOverlay(float width, float height, float scale,
+                            const std::vector<std::wstring>& tabNames,
                             const std::vector<PanelRow>& rows, float scroll) {
+    const size_t tabCount = tabNames.size();
     OverlayLayout l;
     const float s = scale;
     l.scale = s;
@@ -48,15 +50,20 @@ OverlayLayout LayoutOverlay(float width, float height, float scale, size_t tabCo
     l.panelClose = {l.panel.right - 52.0f * s, 10.0f * s, l.panel.right - 16.0f * s,
                     10.0f * s + 36.0f * s};
 
-    // Tabs: one row under the title, sharing the width.
+    // Tabs: one row under the title, sharing the width by name length.
     const float tabsTop = titleH;
     const float tabsH = 38.0f * s;
     const float tabsLeft = l.panel.left + 14.0f * s;
     const float tabsW = std::max(0.0f, l.panel.right - 14.0f * s - tabsLeft);
+    float total = 0.0f;
+    for (const std::wstring& name : tabNames) total += static_cast<float>(name.size()) + 3.0f;
+    float used = 0.0f;
     for (size_t i = 0; i < tabCount; ++i) {
+        const float share = static_cast<float>(tabNames[i].size()) + 3.0f;
         RectF t;
-        t.left = tabsLeft + tabsW * static_cast<float>(i) / static_cast<float>(tabCount);
-        t.right = tabsLeft + tabsW * static_cast<float>(i + 1) / static_cast<float>(tabCount);
+        t.left = tabsLeft + tabsW * used / total;
+        used += share;
+        t.right = tabsLeft + tabsW * used / total;
         t.top = tabsTop;
         t.bottom = tabsTop + tabsH;
         l.tabs.push_back(t);
