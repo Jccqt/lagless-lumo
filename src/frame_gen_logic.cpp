@@ -53,7 +53,9 @@ LumaDiff CompareLuma(const LumaGrid& a, const LumaGrid& b) {
 }
 
 bool IsRepeat(const LumaDiff& d) {
-    return d.valid && d.mean <= 0.6 && d.changedFraction <= 0.002 && d.maxDiff <= 8;
+    // No limit on the single largest difference: a card's noise can flip one
+    // sample by many levels now and then.
+    return d.valid && d.mean <= 1.0 && d.changedFraction <= 0.005;
 }
 
 bool IsSceneCut(const LumaDiff& d) {
@@ -72,8 +74,18 @@ SmoothAction SmoothPacer::OnCapture(bool isNew, bool sceneCut, double arrivalMs)
     const bool wasHolding = holding_;
     holding_ = false;
 
+    // A break: two new frames or two repeats in a row.
+    const bool previousNew = (history_ & 1u) != 0;
+    const bool isBreak = count_ > 0 && isNew == previousNew;
+    breaks_ = (breaks_ << 1) | (isBreak ? 1u : 0u);
+    int recentBreaks = 0;
+    for (int i = 0; i < kBreakWindow; ++i) recentBreaks += (breaks_ >> i) & 1u;
+    if (Steady30()) locked_ = true;
+    if (recentBreaks >= kBreaksToUnlock) locked_ = false;
+
     SmoothAction action = SmoothAction::ShowCapture;
-    if (isNew && !wasHolding && !sceneCut && Steady30() && lastNewMs_ >= 0.0) {
+    if (isNew && !wasHolding && !sceneCut && locked_ && count_ > 0 && !previousNew &&
+        lastNewMs_ >= 0.0) {
         // Two 60 Hz captures since the last new frame: about 33 ms. Far off
         // that means a stall or a hiccup; then just show the frame.
         const double gap = arrivalMs - lastNewMs_;
@@ -96,6 +108,8 @@ SmoothAction SmoothPacer::OnCapture(bool isNew, bool sceneCut, double arrivalMs)
 void SmoothPacer::Reset() {
     history_ = 0;
     count_ = 0;
+    breaks_ = 0;
+    locked_ = false;
     holding_ = false;
     heldSinceMs_ = 0.0;
     lastNewMs_ = -1.0;
