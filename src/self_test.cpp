@@ -335,47 +335,88 @@ std::vector<uint8_t> StretchRgba(const std::vector<uint8_t>& src, int sw, int sh
     return out;
 }
 
-// Shrinks a 3w/2 x 3h/2 RGBA picture to w x h by averaging (each output pixel
-// covers 1.5 x 1.5 input pixels).
-std::vector<double> ShrinkTwoThirds(const std::vector<uint8_t>& src, int w, int h) {
-    const int sw = w * 3 / 2;
-    std::vector<double> out(static_cast<size_t>(w) * h * 3, 0.0);
-    // Weights of input pixels for output pixel i along one axis.
-    auto weights = [](int i, int& first, double wts[3]) {
-        const double lo = i * 1.5, hi = lo + 1.5;
-        first = static_cast<int>(std::floor(lo));
-        for (int k = 0; k < 3; ++k) {
-            const double a = std::max(lo, static_cast<double>(first + k));
-            const double b = std::min(hi, static_cast<double>(first + k + 1));
-            wts[k] = std::max(0.0, b - a) / 1.5;
-        }
-    };
+#include "restore_weights.inc"
+
+// Restore's network on the CPU, straight from the trained weights, the way
+// tools/restore/train.py defines it (edges repeat the outermost pixel).
+// rgba: w x h; phase: the stretch's groups start at (offsetX, offsetY), or
+// unknown. Returns RGB in 0..255.
+std::vector<double> RestoreOnCpu(const std::vector<uint8_t>& rgba, int w, int h,
+                                 const StretchInfo& stretch) {
+    const bool known = stretch.period == 3;
+    const size_t n = static_cast<size_t>(w) * h;
+    std::vector<double> input(n * 9, 0.0);  // RGB, then y phase and x phase one-hot
     for (int y = 0; y < h; ++y) {
-        int fy;
-        double wy[3];
-        weights(y, fy, wy);
         for (int x = 0; x < w; ++x) {
-            int fx;
-            double wx[3];
-            weights(x, fx, wx);
-            for (int j = 0; j < 3; ++j) {
-                for (int i = 0; i < 3; ++i) {
-                    const int yy = std::min(fy + j, h * 3 / 2 - 1), xx = std::min(fx + i, sw - 1);
-                    for (int c = 0; c < 3; ++c) {
-                        out[(static_cast<size_t>(y) * w + x) * 3 + c] +=
-                            wy[j] * wx[i] * src[(static_cast<size_t>(yy) * sw + xx) * 4 + c];
-                    }
-                }
+            double* in = &input[(static_cast<size_t>(y) * w + x) * 9];
+            for (int c = 0; c < 3; ++c) in[c] = rgba[(static_cast<size_t>(y) * w + x) * 4 + c] / 255.0;
+            if (known) {
+                in[3 + (y + 3 - stretch.offsetY) % 3] = 1.0;
+                in[6 + (x + 3 - stretch.offsetX) % 3] = 1.0;
             }
         }
+    }
+    // Layer 0 reads the input (9 channels); each later layer reads the CReLU
+    // (positive part, then negative part) of the one before (8 channels).
+    std::vector<std::vector<double>> layers;
+    auto conv = [&](const std::vector<double>& src, int inCh, const float* weights,
+                    const float* bias, bool crelu) {
+        std::vector<double> out(n * 4, 0.0);
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                double acc[4] = {bias[0], bias[1], bias[2], bias[3]};
+                for (int dy = 0; dy < 3; ++dy) {
+                    const int yy = std::clamp(y + dy - 1, 0, h - 1);
+                    for (int dx = 0; dx < 3; ++dx) {
+                        const int xx = std::clamp(x + dx - 1, 0, w - 1);
+                        const size_t at = static_cast<size_t>(yy) * w + xx;
+                        for (int i = 0; i < inCh; ++i) {
+                            double v;
+                            if (!crelu) {
+                                v = src[at * 9 + i];
+                            } else {
+                                const double u = src[at * 4 + (i % 4)];
+                                v = i < 4 ? std::max(u, 0.0) : std::max(-u, 0.0);
+                            }
+                            if (v == 0.0) continue;
+                            const float* wr = weights + ((dy * 3 + dx) * inCh + i) * 4;
+                            for (int o = 0; o < 4; ++o) acc[o] += v * wr[o];
+                        }
+                    }
+                }
+                for (int o = 0; o < 4; ++o) out[(static_cast<size_t>(y) * w + x) * 4 + o] = acc[o];
+            }
+        }
+        return out;
+    };
+    layers.push_back(conv(input, 9, &kRestore_w0[0][0][0][0], kRestore_b0, false));
+    const float* ws[5] = {&kRestore_w1[0][0][0][0], &kRestore_w2[0][0][0][0], &kRestore_w3[0][0][0][0],
+                          &kRestore_w4[0][0][0][0], &kRestore_w5[0][0][0][0]};
+    const float* bs[5] = {kRestore_b1, kRestore_b2, kRestore_b3, kRestore_b4, kRestore_b5};
+    for (int l = 0; l < 5; ++l) layers.push_back(conv(layers.back(), 8, ws[l], bs[l], true));
+    std::vector<double> out(n * 3);
+    for (size_t i = 0; i < n; ++i) {
+        double rgb[3];
+        for (int c = 0; c < 3; ++c) {
+            rgb[c] = input[i * 9 + c] + kRestore_bo[c];
+            for (int k = 0; k < 6; ++k) rgb[c] += input[i * 9 + 3 + k] * kRestore_po[k][c];
+        }
+        for (size_t l = 0; l < layers.size(); ++l) {
+            for (int k = 0; k < 8; ++k) {
+                const double u = layers[l][i * 4 + (k % 4)];
+                const double v = k < 4 ? std::max(u, 0.0) : std::max(-u, 0.0);
+                for (int c = 0; c < 3; ++c) rgb[c] += v * kRestore_wo[l * 8 + k][c];
+            }
+        }
+        for (int c = 0; c < 3; ++c) out[i * 3 + c] = std::clamp(rgb[c], 0.0, 1.0) * 255.0;
     }
     return out;
 }
 
 // Restore on a picture drawn at 640x360 and stretched by 1.5 to 960x540, the
-// way the Switch stretches 720p to 1080p. Shrunk back to 640x360, the
-// restored picture must be much closer to what was drawn than the stretched
-// one is: it undid the blur.
+// way the Switch stretches 720p to 1080p: the stretch must be found, and the
+// GPU must give the same picture as the trained network run on the CPU. (How
+// much it helps is measured on real Switch footage, see tools/restore.)
 void TestRestore(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11VertexShader* vs) {
     Note(L"Restore, a picture stretched by 1.5:");
     const int w = 640, h = 360, sw = 960, sh = 540;
@@ -420,25 +461,24 @@ void TestRestore(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Verte
         Expect(false, L"Restore: read the restored picture back");
         return;
     }
-    auto distance = [&](const std::vector<uint8_t>& big) {
-        const auto back = ShrinkTwoThirds(big, w, h);
-        double sum = 0.0;
-        size_t n = 0;
-        for (int y = 8; y < h - 8; ++y) {
-            for (int x = 8; x < w - 8; ++x) {
-                for (int c = 0; c < 3; ++c) {
-                    sum += std::abs(back[(static_cast<size_t>(y) * w + x) * 3 + c] -
-                                    drawn[(static_cast<size_t>(y) * w + x) * 4 + c]);
-                    ++n;
-                }
-            }
+    // The GPU must match the network as trained, run on the CPU.
+    const auto reference = RestoreOnCpu(stretched, sw, sh, found);
+    double worst = 0.0, total = 0.0, change = 0.0;
+    for (size_t i = 0; i < static_cast<size_t>(sw) * sh; ++i) {
+        for (int c = 0; c < 3; ++c) {
+            const double d = std::abs(restored[i * 4 + c] - reference[i * 3 + c]);
+            worst = std::max(worst, d);
+            total += d;
+            change += std::abs(static_cast<double>(restored[i * 4 + c]) - stretched[i * 4 + c]);
         }
-        return sum / static_cast<double>(n);
-    };
-    const double before = distance(stretched), after = distance(restored);
-    Note(L"Restore: shrunk back, the stretched picture is %.2f levels from what was drawn; the "
-         L"restored one %.2f.", before, after);
-    Expect(after < before * 0.75, L"Restore: undoes most of the stretch's blur");
+    }
+    const double count = static_cast<double>(sw) * sh * 3;
+    Note(L"Restore: the GPU differs from the CPU reference by %.3f levels on average, %.1f at most; "
+         L"it changed the picture by %.2f levels on average.",
+         total / count, worst, change / count);
+    Expect(worst <= 2.0, L"Restore: the GPU matches the trained network");
+    Expect(change / count > 0.1 && change / count < 8.0,
+           L"Restore: changes the picture, but only a little");
     restorer.Shutdown();
 }
 

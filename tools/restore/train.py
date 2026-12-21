@@ -50,10 +50,17 @@ def phase_feat(y0, x0, h, w):
     return np.concatenate([py, px], -1)
 
 
+# How the smaller picture is made. A sharp filter (Lanczos) most of the time,
+# like a game drawn at that size; a soft one (box) alone teaches the network
+# to over-sharpen crisp pictures.
+DOWN = [Image.BOX, Image.BICUBIC, Image.LANCZOS]
+
+
 def degrade(g, kernel, scale):
     lo_n, hi_n = scale
     h, w = g.shape[:2]
-    lo = Image.fromarray(g).resize((w * lo_n // hi_n, h * lo_n // hi_n), Image.BOX)
+    down = DOWN[int(rng.choice(3, p=[0.2, 0.3, 0.5]))]
+    lo = Image.fromarray(g).resize((w * lo_n // hi_n, h * lo_n // hi_n), down)
     return np.asarray(lo.resize((w, h), KERNELS[kernel]), dtype=np.float32) / 255
 
 
