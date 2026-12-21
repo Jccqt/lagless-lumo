@@ -41,9 +41,9 @@ struct LumaDiff {
 
 LumaDiff CompareLuma(const LumaGrid& a, const LumaGrid& b);
 
-// A repeat is a near-exact copy: HDMI sends the same picture again bit for
-// bit, so the limits are tight. A slow pan still changes many samples a
-// little and counts as new.
+// A repeat is a near copy. HDMI sends the same picture again, but a capture
+// card adds a little noise of its own, so a few samples may move by a level
+// or two. A slow pan still changes many samples and counts as new.
 bool IsRepeat(const LumaDiff& d);
 
 // So different that there is no motion to follow (a cut, a menu opening):
@@ -71,15 +71,25 @@ public:
 
     // The last captures followed the 30 fps pattern (new, repeat, new...).
     bool Steady30() const;
+    // Smooth mode is following the 30 fps pattern. It starts once the
+    // pattern is steady and stops only after 2 breaks within 8 captures,
+    // so one odd capture (a dropped frame, a near still scene) doesn't
+    // switch it off and on.
+    bool Locked() const { return locked_; }
 
     void Reset();
 
     // How many in-between captures must agree before Smooth mode starts.
     static constexpr int kPatternLength = 6;
+    // Breaks within the last kBreakWindow captures that stop the lock.
+    static constexpr int kBreaksToUnlock = 2;
+    static constexpr int kBreakWindow = 8;
 
 private:
     uint32_t history_ = 0;  // bit 0 is the newest capture; 1 = new frame
     int count_ = 0;         // captures in history_, up to 32
+    uint32_t breaks_ = 0;   // bit 0 is the newest capture; 1 = it broke the pattern
+    bool locked_ = false;
     bool holding_ = false;
     double heldSinceMs_ = 0.0;
     double lastNewMs_ = -1.0;

@@ -515,6 +515,15 @@ bool Renderer::UploadFrame(const CapturedFrame& frame, LumaGrid* grid) {
     return true;
 }
 
+bool Renderer::Enlarging() const {
+    if (!format_.width || !format_.height || !backWidth_ || !backHeight_) return false;
+    const double scale = std::min(static_cast<double>(backWidth_) / format_.width,
+                                  static_cast<double>(backHeight_) / format_.height);
+    // At least a few pixels bigger: a window a pixel off the video's size
+    // is not worth enlarging.
+    return scale * format_.width >= format_.width + 8.0;
+}
+
 bool Renderer::PrepareSmooth(bool makeInBetween) {
     if (!hasFrame_ || frameGen_.Failed()) return false;
     if (!rgbReady_) ConvertToRgb();
@@ -629,7 +638,16 @@ bool Renderer::Present(const OverlayState* overlay) {
 
         const UpscalerKind up = GetUpscaler();
         bool drawn = false;
-        if (rgbSource && up != UpscalerKind::Off && !upscalerPass_.Failed()) {
+        const bool upscale = up != UpscalerKind::Off && UpscalerActive();
+        if (upscale != upscalerWasActive_) {
+            upscalerWasActive_ = upscale;
+            if (up != UpscalerKind::Off) {
+                Log(upscale ? L"FSR 1 is enlarging the picture to %ux%u."
+                            : L"FSR 1 is waiting: the window (%ux%u) isn't bigger than the video.",
+                    static_cast<UINT>(std::lround(w)), static_cast<UINT>(std::lround(h)));
+            }
+        }
+        if (rgbSource && upscale) {
             const int x = static_cast<int>(vp.TopLeftX);
             const int y = static_cast<int>(vp.TopLeftY);
             const UINT outW = static_cast<UINT>(std::lround(vp.Width));

@@ -67,8 +67,15 @@ void TestYuy2SamplesBrightness() {
 void TestRepeatDetection() {
     const auto a = Grid(Plane(10, 10));
     CHECK(IsRepeat(CompareLuma(a, Grid(Plane(10, 10)))));         // exact copy
-    CHECK(IsRepeat(CompareLuma(a, Grid(Plane(10, 10, 1, 7)))) ||  // tiny noise may pass...
-          !IsSceneCut(CompareLuma(a, Grid(Plane(10, 10, 1, 7))))); // ...and is never a cut
+    // A capture card's noise of a level either way is still a repeat.
+    CHECK(IsRepeat(CompareLuma(a, Grid(Plane(10, 10, 1, 7)))));
+    CHECK(!IsSceneCut(CompareLuma(a, Grid(Plane(10, 10, 1, 7)))));
+    // So is one sample that jumped a long way.
+    {
+        auto spiked = Grid(Plane(10, 10));
+        spiked.values[40] = static_cast<uint8_t>(spiked.values[40] + 60);
+        CHECK(IsRepeat(CompareLuma(a, spiked)));
+    }
     CHECK(!IsRepeat(CompareLuma(a, Grid(Plane(14, 10)))));        // moved 4 pixels
     CHECK(!IsRepeat(CompareLuma(a, Grid(Plane(11, 10)))));        // moved 1 pixel
     CHECK(!IsSceneCut(CompareLuma(a, Grid(Plane(14, 10)))));
@@ -155,9 +162,30 @@ void TestBrokenPatternStopsAtOnce() {
     // Instead of the repeat, a new frame arrives: show it, drop the wait.
     CHECK(pacer.OnCapture(true, false, kSlot * 21) == SmoothAction::ShowCapture);
     CHECK(!pacer.Holding());
-    // Until the pattern is steady again, frames show as they come.
+    // One break is forgiven: the next new frame after a repeat is smoothed.
+    CHECK(pacer.Locked());
     CHECK(pacer.OnCapture(false, false, kSlot * 22) == SmoothAction::ShowCapture);
-    CHECK(pacer.OnCapture(true, false, kSlot * 23) == SmoothAction::ShowCapture);
+    CHECK(pacer.OnCapture(true, false, kSlot * 23) == SmoothAction::ShowInBetween);
+    CHECK(pacer.OnCapture(false, false, kSlot * 24) == SmoothAction::ShowCapture);
+}
+
+void TestTwoBreaksUnlock() {
+    SmoothPacer pacer;
+    std::vector<int> pattern;
+    for (int i = 0; i < 20; ++i) pattern.push_back(i % 2 == 0 ? 1 : 0);
+    Run(pacer, pattern);
+    CHECK(pacer.Locked());
+    // Two repeats in a row, then two new frames in a row: two breaks.
+    CHECK(pacer.OnCapture(false, false, kSlot * 20) == SmoothAction::ShowCapture);
+    CHECK(pacer.OnCapture(true, false, kSlot * 21) == SmoothAction::ShowCapture);  // gap 50 ms
+    CHECK(pacer.OnCapture(true, false, kSlot * 22) == SmoothAction::ShowCapture);
+    CHECK(!pacer.Locked());
+    // Frames show as they come until the pattern is steady again.
+    CHECK(pacer.OnCapture(false, false, kSlot * 23) == SmoothAction::ShowCapture);
+    CHECK(pacer.OnCapture(true, false, kSlot * 24) == SmoothAction::ShowCapture);
+    // Six steady captures lock it again.
+    for (int i = 25; i < 30; ++i) pacer.OnCapture(i % 2 == 0, false, kSlot * i);
+    CHECK(pacer.OnCapture(true, false, kSlot * 30) == SmoothAction::ShowInBetween);
 }
 
 void TestSceneCutShowsAtOnce() {
@@ -188,6 +216,7 @@ void TestReleaseAndReset() {
     CHECK(!pacer.Holding());
     pacer.Reset();
     CHECK(!pacer.Steady30());
+    CHECK(!pacer.Locked());
 }
 
 }  // namespace
@@ -203,6 +232,7 @@ int main() {
     Test60FpsIsLeftAlone();
     Test20FpsIsLeftAlone();
     TestBrokenPatternStopsAtOnce();
+    TestTwoBreaksUnlock();
     TestSceneCutShowsAtOnce();
     TestStallShowsAtOnce();
     TestReleaseAndReset();

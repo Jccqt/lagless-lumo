@@ -137,8 +137,10 @@ bool Upscaler::Draw(UpscalerKind kind, ID3D11ShaderResourceView* source, UINT sr
     Constants c = {};
     FsrEasuConstants(&c.con0[0], static_cast<float>(srcWidth), static_cast<float>(srcHeight),
                      static_cast<float>(width), static_cast<float>(height));
-    // Sharpness in "stops": 0 is the strongest. AMD suggests about 0.2.
-    FsrRcasConstants(c.rcas, kind == UpscalerKind::Fsr1Sharp ? 0.0f : 0.5f);
+    // Sharpness in "stops": 0 is the strongest and each stop halves it.
+    // Full strength made HUD text and outlines look crunchy on Switch
+    // footage, so both choices stay a little below it.
+    FsrRcasConstants(c.rcas, kind == UpscalerKind::Fsr1Sharp ? 0.25f : 0.75f);
     c.outOffset[0] = x;
     c.outOffset[1] = y;
     D3D11_MAPPED_SUBRESOURCE mapped = {};

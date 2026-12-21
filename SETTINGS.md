@@ -239,9 +239,12 @@ instead of letting them go soft, then sharpens a little.
 
 - **Default:** off (plain smooth scaling, as before).
 - **Choices:** **Off**, **FSR 1**, and **FSR 1, extra sharp**.
+- **It only runs when the window is bigger than the video.** At the same size or smaller there is
+  nothing to enlarge, and sharpening alone made HUD text and outlines look rough, so the picture is
+  drawn as if upscaling were off. On a 1080p screen showing 1080p video it does nothing; the log
+  says when it starts and stops.
 - **It can't add detail the console never sent.** It makes edges look cleaner, not like a
-  higher-resolution game. When the window is the same size as the video or smaller, only the
-  sharpening step does anything.
+  higher-resolution game. **Extra sharp** sharpens more; plain **FSR 1** is gentler.
 - **Effect on delay:** no frames wait for it. It's under 1 ms of work for the graphics card.
 - **Settings file:** `Upscaler=fsr1` (or `off`, `fsr1-sharp`).
 - **Command line:** `--upscaler fsr1`.
@@ -258,10 +261,17 @@ between two real pictures, and shows a made-up picture halfway between them in t
   only be made once the next real picture has arrived. Keep it off for fast games where timing
   matters, like Smash, Splatoon or Mario Kart.
 - **It only works on 30 fps games.** A 60 fps game has no repeats, so Smooth mode stays out of the
-  way, and so it does for games that run unevenly or below 30. The title bar shows what it's doing,
-  for example `smooth: game 30 fps, +30 made/s, real frames +16.8 ms`.
-- **What can look odd:** thin things moving fast against a busy background, and the edges of
-  objects that uncover what's behind them, can wobble a little. A still HUD stays sharp.
+  way, and so it does for games that run unevenly or below 30. Once it has found the 30 fps
+  rhythm, one odd frame doesn't switch it off; two within eight frames do. The title bar shows what
+  it's doing, for example `smooth: game 30 fps, +30 made/s, real frames +16.8 ms`, and the log
+  shows every 10 seconds how many repeats it found and how much of the time it was working.
+- **Where it can't tell how something moved,** it shows that area from the newer real picture
+  instead of guessing, so nothing tears or ghosts; that area just moves at 30 fps. If most of the
+  picture can't be followed (a fast turn, a cut), the whole in-between picture is the newer real
+  one. Still pixels and a still HUD come straight from the real picture.
+- **What it can't fix:** it only has the finished picture, with no help from the game, so a
+  character uncovering the background, fast spins and see-through effects can still look a little
+  off for one frame. Feet, shadows and particles are the usual places.
 - **Sound comes about 17 ms before the picture** while Smooth mode is working, because only the
   picture waits. Most people can't notice a gap that small.
 - **If your graphics card can't run it** (older than Direct3D 11), Smooth mode and FSR 1 stay off by
