@@ -70,23 +70,26 @@ def main(src, dst):
     assert C == 4, "the shaders hold 4 channels per layer"
     L = sum(1 for k in w if k.startswith("w") and k[1:].isdigit()) - 1
     out = [HEADER]
-    # Layer 0: picture (RGB) plus the stretch phase, folded into 9 biases.
+    # Layer 0: picture (RGB) plus each neighbour's place in the stretch
+    # pattern (one-hot), read from a table: kPhase0[tap][0..2] for its row's
+    # place, kPhase0[tap][3..5] for its column's. Neighbours past the edge
+    # repeat the edge pixel, place included, as in training.
     w0 = w["w0"]  # (3,3,9,C)
-    biases = []
-    for py in range(3):
-        for px in range(3):
-            b = w["b0"].astype(np.float64).copy()
-            for dy in range(3):
-                for dx in range(3):
-                    b += w0[dy, dx, 3 + (py + dy - 1) % 3] + w0[dy, dx, 6 + (px + dx - 1) % 3]
-            biases.append(v4(b))
-    biases.append(v4(w["b0"]))  # phase unknown
-    out.append("static const float4 kBias0[10] = {\n    " + ",\n    ".join(biases) + "};\n\n")
-    out.append("float4 Layer0PS(VsOut i) : SV_Target {\n    const int2 p = int2(i.pos.xy);\n")
-    out.append("    float4 r = kBias0[Phase(p)];\n")
+    rows = []
     for dy in range(3):
         for dx in range(3):
-            out.append("    r += mul(float4(At(picture, p + int2(%d, %d)).rgb, 0.0), %s);\n" % (dx - 1, dy - 1, m4(w0[dy, dx, :3])))
+            rows.append("{" + ", ".join(v4(w0[dy, dx, 3 + k]) for k in range(6)) + "}")
+    out.append("static const float4 kPhase0[9][6] = {\n    " + ",\n    ".join(rows) + "};\n\n")
+    out.append("float4 Layer0PS(VsOut i) : SV_Target {\n    const int2 p = int2(i.pos.xy);\n")
+    out.append("    float4 r = %s;\n" % v4(w["b0"]))
+    for dy in range(3):
+        for dx in range(3):
+            tap = dy * 3 + dx
+            out.append("    {\n        const int2 q = clamp(p + int2(%d, %d), int2(0, 0), size - 1);\n" % (dx - 1, dy - 1))
+            out.append("        r += mul(float4(picture.Load(int3(q, 0)).rgb, 0.0), %s);\n" % m4(w0[dy, dx, :3]))
+            out.append("        if (phaseKnown != 0) {\n")
+            out.append("            const int2 g = (q + 3 - phaseOffset) % 3;\n")
+            out.append("            r += kPhase0[%d][g.y] + kPhase0[%d][3 + g.x];\n        }\n    }\n" % (tap, tap))
     out.append("    return r;\n}\n\n")
     for l in range(1, L + 1):
         wl = w["w%d" % l]  # (3,3,2C,C)

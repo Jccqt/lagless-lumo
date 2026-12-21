@@ -461,18 +461,21 @@ void TestRestore(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Verte
         Expect(false, L"Restore: read the restored picture back");
         return;
     }
-    // The GPU must match the network as trained, run on the CPU.
+    // The GPU must match the network as trained, run on the CPU, edges included.
     const auto reference = RestoreOnCpu(stretched, sw, sh, found);
-    double worst = 0.0, total = 0.0, change = 0.0;
-    for (size_t i = 0; i < static_cast<size_t>(sw) * sh; ++i) {
-        for (int c = 0; c < 3; ++c) {
-            const double d = std::abs(restored[i * 4 + c] - reference[i * 3 + c]);
-            worst = std::max(worst, d);
-            total += d;
-            change += std::abs(static_cast<double>(restored[i * 4 + c]) - stretched[i * 4 + c]);
+    double worst = 0.0, total = 0.0, change = 0.0, count = 0.0;
+    for (int y = 0; y < sh; ++y) {
+        for (int x = 0; x < sw; ++x) {
+            const size_t i = static_cast<size_t>(y) * sw + x;
+            for (int c = 0; c < 3; ++c) {
+                const double d = std::abs(restored[i * 4 + c] - reference[i * 3 + c]);
+                worst = std::max(worst, d);
+                total += d;
+                change += std::abs(static_cast<double>(restored[i * 4 + c]) - stretched[i * 4 + c]);
+                count += 1.0;
+            }
         }
     }
-    const double count = static_cast<double>(sw) * sh * 3;
     Note(L"Restore: the GPU differs from the CPU reference by %.3f levels on average, %.1f at most; "
          L"it changed the picture by %.2f levels on average.",
          total / count, worst, change / count);
