@@ -14,6 +14,10 @@ playing, not streaming.**
 > **Status: early version (0.1).** It builds and runs, and testing on real hardware has just
 > started. Bug reports with your log file are very welcome.
 
+**[1080p60 enhancement roadmap](ROADMAP.md)** — We're exploring how your PC can make Switch
+games look sharper and move more smoothly while keeping the low-delay viewer available.
+See [Labs](SETTINGS.md#labs) for what you can try today.
+
 ## What it does
 
 - **Shows your console on your PC with the least delay.** The app itself adds about 0.5 ms.

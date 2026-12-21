@@ -13,6 +13,11 @@ else, like recording and screenshots, has to stay out of its way.
 - **Not a fit:** streaming, scenes, overlays, filters, accounts, network features, or big new
   libraries. Those make the app bigger and slower, so they belong in a different app.
 
+For work on Restore, upscaling or Smooth mode, start with the [1080p60 roadmap](ROADMAP.md).
+Compare the changed build with enhancements off and on against the
+[performance budgets](ROADMAP.md#performance-budgets). Include the test setup, frame times and
+any visible regressions in your pull request.
+
 Not sure? Open an issue and ask before you write the code.
 
 ## Build it
