@@ -54,6 +54,8 @@ void LoadSettings(Options& o) {
     o.fullscreen = ReadBool(L"StartFullscreen", o.fullscreen);
     o.showStats = ReadBool(L"ShowStats", o.showStats);
     o.justInTime = ReadBool(L"PresentJustInTime", o.justInTime);
+    ParseUpscaler(ReadString(L"Upscaler", L"off"), o.upscaler);
+    o.smooth = ReadBool(L"SmoothMode", o.smooth);
     o.muted = ReadBool(L"Muted", o.muted);
     o.preset = ReadString(L"Preset", L"");
     o.saveFolder = ReadString(L"SaveFolder", L"");
@@ -117,6 +119,8 @@ void SaveSettings(const Options& o) {
     ok = write(L"StartFullscreen", flag(o.fullscreen)) && ok;
     ok = write(L"ShowStats", flag(o.showStats)) && ok;
     ok = write(L"PresentJustInTime", flag(o.justInTime)) && ok;
+    ok = write(L"Upscaler", UpscalerIniName(o.upscaler)) && ok;
+    ok = write(L"SmoothMode", flag(o.smooth)) && ok;
     ok = write(L"Preset", o.preset) && ok;
     ok = write(L"SaveFolder", o.saveFolder) && ok;
     ok = write(L"RecordWhenMinimized", flag(o.recordWhenMinimized)) && ok;

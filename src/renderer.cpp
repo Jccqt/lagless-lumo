@@ -70,6 +70,14 @@ float4 Yuy2PS(VsOut i) : SV_Target {
     return YuvToRgb(y, t.g, t.a);
 }
 
+// NV12 to RGB at the frame's own size (exact pixels), for Smooth mode and
+// the upscaler, which work on RGB.
+float4 Nv12ToRgbPS(VsOut i) : SV_Target {
+    float y = planeA.Load(int3(int2(i.pos.xy), 0)).r;
+    float2 c = planeB.Sample(linearSampler, i.uv).rg;
+    return YuvToRgb(y, c.r, c.g);
+}
+
 float4 CopyPS(VsOut i) : SV_Target {
     return planeA.Sample(linearSampler, i.uv);
 }
@@ -99,6 +107,16 @@ ComPtr<ID3DBlob> Compile(const char* entry, const char* target) {
     }
     return code;
 }
+
+}  // namespace
+
+bool CheckRendererShaders() {
+    return Compile("FullscreenVS", "vs_4_0") && Compile("Nv12ScalePS", "ps_4_0") &&
+           Compile("Yuy2PS", "ps_4_0") && Compile("CopyPS", "ps_4_0") &&
+           Compile("Nv12ToRgbPS", "ps_4_0");
+}
+
+namespace {
 
 void CopyRows(BYTE* dst, UINT dstPitch, const BYTE* src, LONG srcPitch, UINT rowBytes,
               UINT rows) {
@@ -204,11 +222,18 @@ bool Renderer::Init(HWND hwnd) {
     Log(L"Tearing (present without waiting for refresh): %s",
         tearingSupported_ ? L"supported" : L"not supported");
 
-    return CreateShaders() && CreateTargets();
+    if (!CreateShaders() || !CreateTargets()) return false;
+    frameGen_.Init(device_.Get(), context_.Get(), fullscreenVs_.Get(), linearSampler_.Get());
+    upscalerPass_.Init(device_.Get(), context_.Get(), fullscreenVs_.Get(), linearSampler_.Get(),
+                       copyPs_.Get());
+    return true;
 }
 
 void Renderer::Shutdown() {
     ReleaseOverlay();
+    frameGen_.Shutdown();
+    upscalerPass_.Shutdown();
+    nv12ToRgbPs_.Reset();
     buttonSrv_.Reset();
     buttonTex_.Reset();
     blendPremultiplied_.Reset();
@@ -237,7 +262,8 @@ bool Renderer::CreateShaders() {
     ComPtr<ID3DBlob> nv12 = Compile("Nv12ScalePS", "ps_4_0");
     ComPtr<ID3DBlob> yuy2 = Compile("Yuy2PS", "ps_4_0");
     ComPtr<ID3DBlob> copy = Compile("CopyPS", "ps_4_0");
-    if (!vs || !nv12 || !yuy2 || !copy) return false;
+    ComPtr<ID3DBlob> nv12ToRgb = Compile("Nv12ToRgbPS", "ps_4_0");
+    if (!vs || !nv12 || !yuy2 || !copy || !nv12ToRgb) return false;
 
     if (FAILED(device_->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr,
                                            &fullscreenVs_)) ||
@@ -246,7 +272,9 @@ bool Renderer::CreateShaders() {
         FAILED(device_->CreatePixelShader(yuy2->GetBufferPointer(), yuy2->GetBufferSize(),
                                           nullptr, &yuy2Ps_)) ||
         FAILED(device_->CreatePixelShader(copy->GetBufferPointer(), copy->GetBufferSize(),
-                                          nullptr, &copyPs_))) {
+                                          nullptr, &copyPs_)) ||
+        FAILED(device_->CreatePixelShader(nv12ToRgb->GetBufferPointer(),
+                                          nv12ToRgb->GetBufferSize(), nullptr, &nv12ToRgbPs_))) {
         Log(L"Could not create shaders.");
         return false;
     }
@@ -311,6 +339,9 @@ bool Renderer::EnsureFrameTextures(const FrameFormat& format) {
     for (auto& slot : staging_) slot = StagingSlot{};
     nextStaging_ = 0;
     hasFrame_ = false;
+    rgbReady_ = false;
+    showInBetween_ = false;
+    frameGen_.Forget();
     format_ = format;
 
     // A GPU-memory plane the shaders read, plus one staging copy per slot.
@@ -356,7 +387,7 @@ bool Renderer::EnsureFrameTextures(const FrameFormat& format) {
         return false;
     }
 
-    if (format.subtype == MFVideoFormat_YUY2) {
+    {
         D3D11_TEXTURE2D_DESC d = {};
         d.Width = format.width;
         d.Height = format.height;
@@ -398,7 +429,7 @@ bool Renderer::MapStaging(int& slot, D3D11_MAPPED_SUBRESOURCE& mapped) {
     return SUCCEEDED(context_->Map(staging_[slot].a.Get(), 0, D3D11_MAP_WRITE, 0, &mapped));
 }
 
-bool Renderer::UploadFrame(const CapturedFrame& frame) {
+bool Renderer::UploadFrame(const CapturedFrame& frame, LumaGrid* grid) {
     if (!frame.sample || !EnsureFrameTextures(frame.format)) return false;
     const FrameFormat& f = frame.format;
 
@@ -424,6 +455,13 @@ bool Renderer::UploadFrame(const CapturedFrame& frame) {
             buffer->Unlock();
             return false;  // short or damaged frame
         }
+    }
+
+    // Smooth mode's repeat check reads the brightness while the frame is
+    // still in memory here: a few thousand bytes, far under a millisecond.
+    if (grid) {
+        SampleLumaGrid(data, pitch, f.width, f.height, f.subtype == MFVideoFormat_YUY2 ? 2 : 1,
+                       *grid);
     }
 
     bool ok = false;
@@ -471,9 +509,23 @@ bool Renderer::UploadFrame(const CapturedFrame& frame) {
     else buffer->Unlock();
 
     if (!ok) return false;
-    if (f.subtype == MFVideoFormat_YUY2) ConvertToRgb();
+    rgbReady_ = false;
+    if (f.subtype == MFVideoFormat_YUY2 || NeedsRgb()) ConvertToRgb();
     hasFrame_ = true;
     return true;
+}
+
+bool Renderer::PrepareSmooth(bool makeInBetween) {
+    if (!hasFrame_ || frameGen_.Failed()) return false;
+    if (!rgbReady_) ConvertToRgb();
+    if (!rgbReady_) return false;
+    return frameGen_.OnNewFrame(rgb_.Get(), rgbSrv_.Get(), format_.width, format_.height,
+                                makeInBetween);
+}
+
+void Renderer::ForgetSmooth() {
+    frameGen_.Forget();
+    showInBetween_ = false;
 }
 
 // Writes the color range constants, only when the range has changed.
@@ -499,8 +551,9 @@ void Renderer::UpdateConstants() {
     }
 }
 
-// YUY2 only: converts the packed frame to RGB at its own size.
+// Converts the uploaded frame to RGB at its own size.
 void Renderer::ConvertToRgb() {
+    if (!rgbRtv_) return;
     UpdateConstants();
     ResetPipelineState();
 
@@ -517,13 +570,18 @@ void Renderer::ConvertToRgb() {
     context_->VSSetShader(fullscreenVs_.Get(), nullptr, 0);
     ID3D11Buffer* cb = constants_.Get();
     context_->PSSetConstantBuffers(0, 1, &cb);
-    context_->PSSetShader(yuy2Ps_.Get(), nullptr, 0);
-    ID3D11ShaderResourceView* srv = planeASrv_.Get();
-    context_->PSSetShaderResources(0, 1, &srv);
+    const bool nv12 = format_.subtype == MFVideoFormat_NV12;
+    context_->PSSetShader(nv12 ? nv12ToRgbPs_.Get() : yuy2Ps_.Get(), nullptr, 0);
+    ID3D11SamplerState* sampler = linearSampler_.Get();
+    context_->PSSetSamplers(0, 1, &sampler);
+    ID3D11ShaderResourceView* srvs[2] = {planeASrv_.Get(), nv12 ? planeBSrv_.Get() : nullptr};
+    context_->PSSetShaderResources(0, 2, srvs);
     context_->Draw(3, 0);
 
-    ID3D11ShaderResourceView* none = nullptr;
-    context_->PSSetShaderResources(0, 1, &none);
+    ID3D11ShaderResourceView* none[2] = {nullptr, nullptr};
+    context_->PSSetShaderResources(0, 2, none);
+    context_->OMSetRenderTargets(0, nullptr, nullptr);
+    rgbReady_ = true;
 }
 
 // Direct2D shares the GPU device, so the states this renderer relies on
@@ -563,28 +621,50 @@ bool Renderer::Present(const OverlayState* overlay) {
             context_->ClearRenderTargetView(rtv, black);
         }
 
-        context_->RSSetViewports(1, &vp);
-        context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        context_->IASetInputLayout(nullptr);
-        context_->VSSetShader(fullscreenVs_.Get(), nullptr, 0);
-        ID3D11SamplerState* sampler = linearSampler_.Get();
-        context_->PSSetSamplers(0, 1, &sampler);
-        ID3D11ShaderResourceView* srvs[2] = {nullptr, nullptr};
-        if (format_.subtype == MFVideoFormat_NV12) {
-            UpdateConstants();
-            ID3D11Buffer* cb = constants_.Get();
-            context_->PSSetConstantBuffers(0, 1, &cb);
-            context_->PSSetShader(nv12ScalePs_.Get(), nullptr, 0);
-            srvs[0] = planeASrv_.Get();
-            srvs[1] = planeBSrv_.Get();
-        } else {
-            context_->PSSetShader(copyPs_.Get(), nullptr, 0);
-            srvs[0] = rgbSrv_.Get();
+        // Smooth mode's in-between frame, or the frame as RGB when it was
+        // converted; otherwise NV12 is drawn straight from its planes.
+        ID3D11ShaderResourceView* rgbSource = nullptr;
+        if (showInBetween_ && frameGen_.InBetweenSrv()) rgbSource = frameGen_.InBetweenSrv();
+        else if (rgbReady_) rgbSource = rgbSrv_.Get();
+
+        const UpscalerKind up = GetUpscaler();
+        bool drawn = false;
+        if (rgbSource && up != UpscalerKind::Off && !upscalerPass_.Failed()) {
+            const int x = static_cast<int>(vp.TopLeftX);
+            const int y = static_cast<int>(vp.TopLeftY);
+            const UINT outW = static_cast<UINT>(std::lround(vp.Width));
+            const UINT outH = static_cast<UINT>(std::lround(vp.Height));
+            drawn = upscalerPass_.Draw(up, rgbSource, format_.width, format_.height, rtv, x, y,
+                                       outW, outH);
+            context_->OMSetRenderTargets(1, &rtv, nullptr);
         }
-        context_->PSSetShaderResources(0, 2, srvs);
-        context_->Draw(3, 0);
-        ID3D11ShaderResourceView* none[2] = {nullptr, nullptr};
-        context_->PSSetShaderResources(0, 2, none);
+        if (!drawn) {
+            context_->RSSetViewports(1, &vp);
+            context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            context_->IASetInputLayout(nullptr);
+            context_->VSSetShader(fullscreenVs_.Get(), nullptr, 0);
+            ID3D11SamplerState* sampler = linearSampler_.Get();
+            context_->PSSetSamplers(0, 1, &sampler);
+            ID3D11ShaderResourceView* srvs[2] = {nullptr, nullptr};
+            if (rgbSource) {
+                context_->PSSetShader(copyPs_.Get(), nullptr, 0);
+                srvs[0] = rgbSource;
+            } else if (format_.subtype == MFVideoFormat_NV12) {
+                UpdateConstants();
+                ID3D11Buffer* cb = constants_.Get();
+                context_->PSSetConstantBuffers(0, 1, &cb);
+                context_->PSSetShader(nv12ScalePs_.Get(), nullptr, 0);
+                srvs[0] = planeASrv_.Get();
+                srvs[1] = planeBSrv_.Get();
+            } else {
+                context_->PSSetShader(copyPs_.Get(), nullptr, 0);
+                srvs[0] = rgbSrv_.Get();
+            }
+            context_->PSSetShaderResources(0, 2, srvs);
+            context_->Draw(3, 0);
+            ID3D11ShaderResourceView* none[2] = {nullptr, nullptr};
+            context_->PSSetShaderResources(0, 2, none);
+        }
     } else {
         context_->ClearRenderTargetView(rtv, black);
     }

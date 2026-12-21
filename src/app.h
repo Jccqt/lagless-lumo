@@ -44,6 +44,15 @@ struct DelayStats {
     double Percentile(double share) const;
 };
 
+// What Smooth mode did, for the title bar and the log.
+struct SmoothStats {
+    uint32_t newFrames = 0;  // real (non-repeat) frames from the card
+    uint32_t inBetween = 0;  // in-between frames shown
+    uint32_t held = 0;       // real frames that waited for their slot
+    double holdSum = 0.0;    // how long they waited, ms
+    double holdMax = 0.0;
+};
+
 class App {
 public:
     // options: what this run uses. saved: what the settings file holds,
@@ -96,6 +105,8 @@ private:
     void SetVsync(bool on);
     void SetFullRange(bool on);
     void SetShowStats(bool on);
+    void SetSmooth(bool on);
+    void SetUpscaler(UpscalerKind kind);
     void UpdateTitle();
     void LogDelay();
     void ToggleFullscreen();
@@ -168,12 +179,16 @@ private:
     HANDLE wakeEvent_ = nullptr;  // auto reset: resize and redraw
     std::atomic<uint64_t> framesOverwritten_{0};
     std::atomic<bool> justInTime_{false};  // with vsync: present just before the refresh
+    std::atomic<bool> smooth_{false};      // Smooth mode: in-between frames for 30 fps games
+    std::atomic<double> smoothGpuMs_{-1.0};  // GPU time of a recent in-between frame
 
     // Delay stats, filled by the render thread.
     LARGE_INTEGER qpcFrequency_ = {};
     std::mutex statsMutex_;
     DelayStats titleStats_;  // reset every second
     DelayStats logStats_;    // reset every 10 seconds
+    SmoothStats titleSmooth_;
+    SmoothStats logSmooth_;
     uint32_t titlePresented_ = 0;
 
     LONGLONG titleStart_ = 0;

@@ -22,12 +22,23 @@ jobs:
       - name: Build
         run: cmake --build build --config Release --parallel
 
+      - name: Smooth mode logic tests
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: GPU self-test (software GPU)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath build/Release/LaglessLumo.exe -ArgumentList '--self-test' -Wait -PassThru -NoNewWindow
+          Get-Content build/Release/*.log -ErrorAction SilentlyContinue | Select-String 'Self-test|Shader|FSR|Smooth'
+          if ($p.ExitCode -ne 0) { throw "LaglessLumo.exe --self-test exited with $($p.ExitCode)" }
+
       - name: Package
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item build/Release/LaglessLumo.exe dist/
           Copy-Item README.md, LICENSE dist/
+          Copy-Item third_party/fsr1/LICENSE.txt dist/LICENSE-AMD-FSR1.txt
           & dist/LaglessLumo.exe --help | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "LaglessLumo.exe --help exited with $LASTEXITCODE" }
           Remove-Item dist/*.log -ErrorAction SilentlyContinue
