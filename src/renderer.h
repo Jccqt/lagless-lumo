@@ -18,6 +18,7 @@
 #include "frame_gen_logic.h"
 #include "options.h"
 #include "overlay.h"
+#include "restorer.h"
 #include "upscaler.h"
 #include "video_capture.h"
 
@@ -54,6 +55,17 @@ public:
 
     // Smooth mode and the upscaler need the frame as RGB; any thread may set these.
     void SetSmooth(bool on) { smooth_ = on; }
+    // Smooth mode's look where motion can't be followed: fluid (blended) or clean.
+    void SetSmoothFluid(bool fluid) { smoothFluid_ = fluid; }
+    void SetSmoothPrecise(bool precise) { smoothPrecise_ = precise; }
+    // Restore: undoes the console's stretch of a lower-resolution game.
+    void SetRestore(bool on) { restore_ = on; }
+    bool RestoreOn() const { return restore_.load(); }
+    // GPU time of a recent restore in ms, or negative if unknown. Render thread.
+    double RestoreGpuMs() { return restorer_.RecentGpuMs(); }
+    // The game's stretch as last settled (period 3 = 720p shown at 1080p, 0 =
+    // none found). Any thread.
+    int StretchPeriod() const { return stretchPeriod_.load(); }
     void SetUpscaler(UpscalerKind kind) { upscaler_ = static_cast<int>(kind); }
     UpscalerKind GetUpscaler() const { return static_cast<UpscalerKind>(upscaler_.load()); }
 
@@ -97,7 +109,8 @@ private:
     void ConvertToRgb();
     // A feature whose shaders could not start falls back to the plain path.
     bool NeedsRgb() const {
-        return (smooth_.load() && !frameGen_.Failed()) || UpscalerActive();
+        return (smooth_.load() && !frameGen_.Failed()) || UpscalerActive() ||
+               (restore_.load() && !restorer_.Failed());
     }
     // FSR 1 only runs when the window shows the video bigger than it is.
     // At the same size or smaller there is nothing to enlarge, and
@@ -169,11 +182,21 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Texture2D> rgb_;
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView> rgbRtv_;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> rgbSrv_;
+    // Restore writes here, then the result is copied back into rgb_.
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> restored_;
+    Microsoft::WRL::ComPtr<ID3D11RenderTargetView> restoredRtv_;
     bool hasFrame_ = false;
     bool rgbReady_ = false;   // rgb_ holds the uploaded frame
     bool showInBetween_ = false;
     std::atomic<bool> smooth_{false};
     std::atomic<int> upscaler_{0};
+    std::atomic<bool> smoothFluid_{false};
+    std::atomic<bool> smoothPrecise_{true};
+    std::atomic<bool> restore_{false};
+    std::atomic<int> stretchPeriod_{0};
+    StretchTracker stretchTracker_;  // render thread only
+    unsigned uploads_ = 0;           // for measuring the stretch now and then
+    Restorer restorer_;
     bool upscalerWasActive_ = false;  // for the log, render thread only
     FrameGenerator frameGen_;
     Upscaler upscalerPass_;

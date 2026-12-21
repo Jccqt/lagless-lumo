@@ -188,6 +188,7 @@ private:
     std::atomic<bool> justInTime_{false};  // with vsync: present just before the refresh
     std::atomic<bool> smooth_{false};      // Smooth mode: in-between frames for 30 fps games
     std::atomic<double> smoothGpuMs_{-1.0};  // GPU time of a recent in-between frame
+    std::atomic<double> restoreGpuMs_{-1.0};  // GPU time of a recent Restore pass
 
     // Delay stats, filled by the render thread.
     LARGE_INTEGER qpcFrequency_ = {};

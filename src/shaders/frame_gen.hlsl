@@ -1,29 +1,29 @@
 // Smooth mode: makes the frame halfway between two real frames of a 30 fps
 // game, from the finished pictures alone (no help from the game).
 //
-// 1. LumaQuarterCS, HalveCS: a small brightness copy of each frame at 1/4,
-//    1/8 and 1/16 of its size.
-// 2. SearchCS: guesses how each 4x4 block moved, coarsest size first. Each
+// 1. LumaQuarterCS, HalveCS, HalfLumaCS: brightness copies of each frame at
+//    1/2, 1/4, 1/8 and 1/16 of its size.
+// 2. SearchCS: guesses how each 16x16 block moved, coarsest size first. Each
 //    guess is "symmetric": the block sits halfway, so it is looked up at
-//    -v/2 in the older frame and +v/2 in the newer one. That fills every
-//    pixel of the in-between frame exactly once, with no holes.
-//    PropagateCS then lets each block try its neighbours' guesses, which
-//    spreads good guesses into flat or repeating areas (run twice a level).
-// 3. MedianCS: the most typical guess among each block's neighbours.
-// 4. DenseCS: every pixel of the 1/4 size picks the best of its nearby
-//    blocks' guesses (and "no motion"), so small objects keep their own
-//    motion instead of taking the background's. RefineCS then does the same
-//    at 1/2 size with small steps, for motion accurate to about a pixel.
-// 5. ErrorCS: where the guess still doesn't fit (something appeared,
-//    vanished or changed shape), mark that area. ConfidenceCS measures how
-//    much of the picture is marked. SpreadMaxCS and SpreadBlurCS grow the
-//    marks by two cells and soften their edges.
-// 6. WarpPS: draws the in-between frame at full size. Marked areas show the
-//    newer real frame as it is instead of a guess, so nothing tears or
-//    ghosts; that area just moves at 30 fps. Pixels that are still, and HUD pixels that have stayed still
-//    for a while (HistoryCS keeps count), come straight from the newer
-//    frame. If too much of the picture is marked (a fast turn), the whole
-//    in-between frame is the newer real frame.
+//    -v/2 in the older frame and +v/2 in the newer one. PropagateCS lets
+//    each block try its neighbours' guesses; MedianCS removes odd ones out.
+// 3. CostCS: at half size, scores how well each of the 9 nearest block
+//    guesses fits around every pixel.
+// 4. MarkCS, SpreadMaxCS, SpreadBlurCS: marks areas where none of the
+//    guesses fits (something appeared, vanished or changed shape), grows
+//    the marks and softens their edges. ConfidenceCS measures how much of
+//    the picture is marked.
+// 5. motion.hlsl (when "precise motion" is on): per-pixel motion, checked
+//    both ways, and how far it can be trusted.
+// 6. ComposePS: every pixel blends what the 9 nearby guesses show, each
+//    weighted by how near its block is and how well it fits. Neighbouring
+//    pixels share their guesses, so edges bend smoothly instead of breaking
+//    into pieces. In the "clean" look, marked areas show the newer real
+//    frame instead (they move at 30 fps there, but never ghost); in the
+//    "fluid" look they stay blended. Still pixels, and HUD pixels that have
+//    stayed still for a while (HistoryCS), come straight from the newer
+//    frame. If too much is marked (a fast turn), the whole in-between frame
+//    is the newer real frame.
 //
 // Each entry point uses its own registers, so one file can hold them all.
 
@@ -36,6 +36,10 @@ cbuffer FrameGenConstants : register(b0) {
     int topLevel;     // 1 on the coarsest level: full search, no parent
     float penalty;    // cost per pixel of straying from the predicted motion
     float halfStep;   // 1: also try half-pixel steps around the best match
+    float tau;        // ComposePS: how quickly a poor fit loses weight, in levels
+    int style;        // ComposePS: 0 clean (marked areas show the newer frame), 1 fluid
+    int precise;      // ComposePS: 1 to use motion.hlsl's checked motion where it is trusted
+    int pad;
 };
 
 SamplerState linearSampler : register(s0);
@@ -52,19 +56,27 @@ Texture2D<float4> field : register(t8);
 Texture2D<float> uncIn : register(t9);
 Texture2D<float> confIn : register(t10);
 Texture2D<float> histIn : register(t11);
+Texture2D<float4> costIn0 : register(t12);
+Texture2D<float4> costIn1 : register(t13);
+Texture2D<float4> costIn2 : register(t14);
+Texture2D<float4> preciseIn : register(t15);  // 1/4 size: halfway motion xy, trust z (motion.hlsl)
 
 RWTexture2D<float> lumaOut : register(u0);
 RWTexture2D<float4> fieldOut : register(u1);
 RWTexture2D<float> uncOut : register(u2);
 RWTexture2D<float> histRW : register(u3);
 RWTexture2D<float> confOut : register(u4);
+RWTexture2D<float4> costOut0 : register(u5);
+RWTexture2D<float4> costOut1 : register(u6);
+RWTexture2D<float4> costOut2 : register(u7);
 
 // Tuning, in 8-bit brightness levels, checked against the user's footage.
-static const float kErrLevels = 16.0;      // a 4x4 area whose guess misses by more is marked
+static const float kErrLevels = 16.0;      // a 4x4 area whose best guess misses by more is marked
 static const float kGate = 0.20;           // more than this share marked: show the real frame
 static const float kStillLevels = 2.0;     // unchanged pixel: copy it exactly
 static const float kHistoryStill = 4.0;    // "still" for the HUD history
 static const float kHistoryFrames = 6.0;   // still this many real frames in a row: treat as HUD
+static const float kSpread = 12.0;         // ComposePS: how far a block's guess reaches, in pixels
 
 float Luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 
@@ -259,112 +271,61 @@ void MedianCS(uint3 id : SV_DispatchThreadID) {
     fieldOut[b] = float4(best.xy, v[4].z, 0.0);
 }
 
-// Mean difference over the 3x3 pixels around p (pixel centre), with the
-// older frame moved back by v/2 and the newer forward by v/2.
-float PatchCost(float2 p, float2 v) {
-    const float2 inv = 1.0 / float2(srcSize);
-    float c = 0.0;
-    [unroll] for (int y = -1; y <= 1; ++y) {
-        [unroll] for (int x = -1; x <= 1; ++x) {
-            const float2 q = p + float2(x, y);
-            c += abs(lumaPrev.SampleLevel(linearSampler, (q - 0.5 * v) * inv, 0) -
-                     lumaCur.SampleLevel(linearSampler, (q + 0.5 * v) * inv, 0));
-        }
-    }
-    return c * (255.0 / 9.0);
+// The block grid holds one guess per 16x16 pixels, centred at 16 * i + 8.
+// The block nearest a full-size position (pixel edges at whole numbers).
+int2 NearestBlock(float2 pos) {
+    return clamp(int2(round((pos - 8.0) / 16.0)), int2(0, 0), gridSize - 1);
 }
 
-// At 1/4 size: each pixel takes the best of the 3x3 nearby block guesses,
-// the median guess of its own block, and no motion.
-// fieldIn: the block guesses. parentField: the median-filtered ones.
+// Candidate k (0..8) of the 3x3 blocks around a block, and its guess in
+// full-size pixels.
+int2 CandidateBlock(int2 nearest, int k) {
+    return clamp(nearest + int2(k % 3 - 1, k / 3 - 1), int2(0, 0), gridSize - 1);
+}
+float2 CandidateMotion(int2 block) { return field.Load(int3(block, 0)).xy * 4.0; }
+
+// At half size (srcSize): for each pixel, how well each of the 9 nearby
+// guesses fits over the 3x3 half-size pixels around it, in levels, and the
+// best of them. lumaPrev/lumaCur: half-size brightness; field: block guesses.
 [numthreads(8, 8, 1)]
-void DenseCS(uint3 id : SV_DispatchThreadID) {
-    const int2 p = int2(id.xy);
-    if (any(p >= srcSize)) return;
-    const float2 pc = float2(p) + 0.5;
-    const int2 b = min(p / 4, gridSize - 1);
-    float2 best = fieldIn.Load(int3(b, 0)).xy;
-    float bestCost = PatchCost(pc, best);
-    [unroll] for (int y = -1; y <= 1; ++y) {
-        [unroll] for (int x = -1; x <= 1; ++x) {
-            if (x == 0 && y == 0) continue;
-            const int2 q = clamp(b + int2(x, y), int2(0, 0), gridSize - 1);
-            const float2 v = fieldIn.Load(int3(q, 0)).xy;
-            const float c = PatchCost(pc, v);
-            if (c < bestCost) {
-                bestCost = c;
-                best = v;
+void CostCS(uint3 id : SV_DispatchThreadID) {
+    const int2 q = int2(id.xy);
+    if (any(q >= srcSize)) return;
+    const float2 inv = 1.0 / float2(srcSize);
+    const int2 nearest = NearestBlock(float2(q) * 2.0 + 1.0);
+    float c[9];
+    float best = 1e9;
+    [unroll] for (int k = 0; k < 9; ++k) {
+        const float2 v = CandidateMotion(CandidateBlock(nearest, k)) * 0.25;  // half of v, at half size
+        float sum = 0.0;
+        [unroll] for (int y = -1; y <= 1; ++y) {
+            [unroll] for (int x = -1; x <= 1; ++x) {
+                const float2 p = float2(q) + 0.5 + float2(x, y);
+                sum += abs(lumaPrev.SampleLevel(linearSampler, (p - v) * inv, 0) -
+                           lumaCur.SampleLevel(linearSampler, (p + v) * inv, 0));
             }
         }
+        c[k] = sum * (255.0 / 9.0);
+        best = min(best, c[k]);
     }
-    const float2 extra[2] = {float2(0.0, 0.0), parentField.Load(int3(b, 0)).xy};
-    [unroll] for (int k = 0; k < 2; ++k) {
-        const float c = PatchCost(pc, extra[k]);
-        if (c < bestCost) {
-            bestCost = c;
-            best = extra[k];
-        }
-    }
-    fieldOut[p] = float4(best, bestCost, 0.0);
+    costOut0[q] = float4(c[0], c[1], c[2], c[3]);
+    costOut1[q] = float4(c[4], c[5], c[6], c[7]);
+    costOut2[q] = float4(c[8], best, 0.0, 0.0);
 }
 
-// At 1/2 size: each pixel tries its 1/4-size guess, small steps around it,
-// and the guesses two pixels away. fieldIn: the 1/4-size guesses (gridSize).
+// One value per 4x4 pixels (dstSize): 1 where even the best guess misses.
+// Reads the best fit at half size (costIn2.y, srcSize).
 [numthreads(8, 8, 1)]
-void RefineCS(uint3 id : SV_DispatchThreadID) {
-    const int2 p = int2(id.xy);
-    if (any(p >= srcSize)) return;
-    const float2 pc = float2(p) + 0.5;
-    const float2 base = fieldIn.Load(int3(min(p / 2, gridSize - 1), 0)).xy * 2.0;
-    float2 best = base;
-    float bestCost = PatchCost(pc, base);
-    const float2 steps[8] = {float2(0.5, 0.0), float2(-0.5, 0.0), float2(0.0, 0.5), float2(0.0, -0.5),
-                             float2(1.0, 0.0), float2(-1.0, 0.0), float2(0.0, 1.0), float2(0.0, -1.0)};
-    [unroll] for (int k = 0; k < 8; ++k) {
-        const float2 v = base + steps[k];
-        const float c = PatchCost(pc, v) + 0.3;
-        if (c < bestCost) {
-            bestCost = c;
-            best = v;
-        }
-    }
-    const int2 nearby[4] = {int2(2, 0), int2(-2, 0), int2(0, 2), int2(0, -2)};
-    [unroll] for (int n = 0; n < 4; ++n) {
-        const int2 q = clamp((p + nearby[n]) / 2, int2(0, 0), gridSize - 1);
-        const float2 v = fieldIn.Load(int3(q, 0)).xy * 2.0;
-        const float c = PatchCost(pc, v) + 0.3;
-        if (c < bestCost) {
-            bestCost = c;
-            best = v;
-        }
-    }
-    fieldOut[p] = float4(best, bestCost, 0.0);
-}
-
-// The motion at a full-size pixel, in full-size pixels, from the 1/2-size
-// field (field, gridSize = its size).
-float2 MotionAt(int2 p) {
-    return field.Load(int3(min(p / 2, gridSize - 1), 0)).xy * 2.0;
-}
-
-// One value per 4x4 pixels (dstSize): 1 where the motion guess misses.
-[numthreads(8, 8, 1)]
-void ErrorCS(uint3 id : SV_DispatchThreadID) {
+void MarkCS(uint3 id : SV_DispatchThreadID) {
     const int2 c = int2(id.xy);
     if (any(c >= dstSize)) return;
-    const float2 inv = 1.0 / float2(srcSize);
     float sum = 0.0;
-    [unroll] for (int y = 0; y < 4; ++y) {
-        [unroll] for (int x = 0; x < 4; ++x) {
-            const int2 p = min(c * 4 + int2(x, y), srcSize - 1);
-            const float2 pc = float2(p) + 0.5;
-            const float2 v = MotionAt(p);
-            const float a = Luma(prevRgb.SampleLevel(linearSampler, (pc - 0.5 * v) * inv, 0).rgb);
-            const float b = Luma(curRgb.SampleLevel(linearSampler, (pc + 0.5 * v) * inv, 0).rgb);
-            sum += abs(a - b);
+    [unroll] for (int y = 0; y < 2; ++y) {
+        [unroll] for (int x = 0; x < 2; ++x) {
+            sum += costIn2.Load(int3(min(c * 2 + int2(x, y), srcSize - 1), 0)).y;
         }
     }
-    uncOut[c] = sum * (255.0 / 16.0) > kErrLevels ? 1.0 : 0.0;
+    uncOut[c] = sum * 0.25 > kErrLevels ? 1.0 : 0.0;
 }
 
 // Grows the marks by two cells: the largest of the 5x5 around.
@@ -425,13 +386,30 @@ void HistoryCS(uint3 id : SV_DispatchThreadID) {
     histRW[p] = d < kHistoryStill ? min(histRW[p] + 1.0, 255.0) : 0.0;
 }
 
+// Bilinear read of the 1/4-size checked motion (pos in its pixels, centres
+// at i + 0.5), with Load so it works whatever filtering the card offers.
+float4 PreciseAt(float2 pos) {
+    uint w, h;
+    preciseIn.GetDimensions(w, h);
+    const int2 hi = int2(w, h) - 1;
+    const float2 q = pos - 0.5;
+    const int2 i = int2(floor(q));
+    const float2 f = q - float2(i);
+    const float4 a = preciseIn.Load(int3(clamp(i, int2(0, 0), hi), 0));
+    const float4 b = preciseIn.Load(int3(clamp(i + int2(1, 0), int2(0, 0), hi), 0));
+    const float4 c = preciseIn.Load(int3(clamp(i + int2(0, 1), int2(0, 0), hi), 0));
+    const float4 d = preciseIn.Load(int3(clamp(i + int2(1, 1), int2(0, 0), hi), 0));
+    return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+}
+
 struct VsOut {
     float4 pos : SV_Position;
     float2 uv : TEXCOORD0;
 };
 
-// Draws the in-between frame at the real frames' own size.
-float4 WarpPS(VsOut i) : SV_Target {
+// Draws the in-between frame at the real frames' own size (srcSize).
+// dstSize: the marks' size; gridSize: the block grid's.
+float4 ComposePS(VsOut i) : SV_Target {
     const int2 ip = int2(i.pos.xy);
     const float2 p = i.pos.xy;  // pixel centre
     const float2 inv = 1.0 / float2(srcSize);
@@ -449,14 +427,45 @@ float4 WarpPS(VsOut i) : SV_Target {
         return float4(b0, 1.0);
     }
 
-    const float2 v = MotionAt(ip);
-    const float3 a = prevRgb.SampleLevel(linearSampler, (p - 0.5 * v) * inv, 0).rgb;
-    const float3 b = curRgb.SampleLevel(linearSampler, (p + 0.5 * v) * inv, 0).rgb;
-    // Where the guess doesn't fit, show the newer real frame as it is
-    // rather than mixing two different things into a ghost or moving it
-    // by a wrong guess, which shreds edges.
-    const float u = uncIn.Load(int3(min(ip / 4, dstSize - 1), 0));
-    return float4(lerp(0.5 * (a + b), b0, u), 1.0);
+    // The half-size pixel holding this one decides which 9 guesses to use,
+    // so the scores in the cost textures match them.
+    const int2 q = ip / 2;
+    const int2 nearest = NearestBlock(float2(q) * 2.0 + 1.0);
+    const float4 c0 = costIn0.Load(int3(q, 0));
+    const float4 c1 = costIn1.Load(int3(q, 0));
+    const float4 c2 = costIn2.Load(int3(q, 0));
+    const float cost[9] = {c0.x, c0.y, c0.z, c0.w, c1.x, c1.y, c1.z, c1.w, c2.x};
+    float3 sum = float3(0.0, 0.0, 0.0);
+    float weight = 1e-6;
+    [unroll] for (int k = 0; k < 9; ++k) {
+        const int2 block = CandidateBlock(nearest, k);
+        const float2 v = CandidateMotion(block);
+        const float2 d = float2(block * 16 + 8) - p;
+        const float w = exp(-dot(d, d) / (2.0 * kSpread * kSpread)) * exp(-cost[k] / tau);
+        const float3 a = prevRgb.SampleLevel(linearSampler, (p - 0.5 * v) * inv, 0).rgb;
+        const float3 b = curRgb.SampleLevel(linearSampler, (p + 0.5 * v) * inv, 0).rgb;
+        sum += w * 0.5 * (a + b);
+        weight += w;
+    }
+    float3 color = sum / weight;
+    if (precise != 0) {
+        // Where the per-pixel motion passed its checks, follow it instead,
+        // as far as it is trusted.
+        const float4 m = PreciseAt(p * 0.25);
+        if (m.z > 0.001) {
+            const float3 a = prevRgb.SampleLevel(linearSampler, (p - 0.5 * m.xy) * inv, 0).rgb;
+            const float3 b = curRgb.SampleLevel(linearSampler, (p + 0.5 * m.xy) * inv, 0).rgb;
+            color = lerp(color, 0.5 * (a + b), m.z);
+        }
+    }
+    if (style == 0) {
+        // Clean look: where no guess fits, show the newer real frame. This
+        // comes last, so precise motion never brings a see-through double
+        // back into those areas.
+        const float u = uncIn.Load(int3(min(ip / 4, dstSize - 1), 0));
+        color = lerp(color, b0, u);
+    }
+    return float4(color, 1.0);
 }
 
 // One triangle that covers the whole target (the self-test draws with it;

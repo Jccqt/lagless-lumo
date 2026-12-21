@@ -79,7 +79,10 @@ struct OverlayLayout {
     float MaxScroll() const;
 };
 
-OverlayLayout LayoutOverlay(float width, float height, float scale, size_t tabCount,
+// Tabs share the row in proportion to their names' lengths, so a longer name
+// still fits when there are many tabs.
+OverlayLayout LayoutOverlay(float width, float height, float scale,
+                            const std::vector<std::wstring>& tabs,
                             const std::vector<PanelRow>& rows, float scroll);
 
 // The settings button's size in pixels at this scale (it is square).

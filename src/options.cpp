@@ -96,6 +96,9 @@ Options given here override them for this run only.
   --full-range            Treat the video as full-range (PC levels) instead of limited (TV levels).
   --upscaler <u>          off, fsr1 or fsr1-sharp. Default off.
   --smooth                Start with Smooth mode on (in-between frames for 30 fps games).
+  --smooth-look <l>       clean or fluid: how Smooth mode shows what it can't follow. Default clean.
+  --smooth-motion <m>     precise or blocks: precise also follows per-pixel motion where it checks out. Default precise.
+  --restore               Start with Restore on (undoes the console stretching a 720p game).
   --self-test             Test the upscaler and Smooth mode on made-up pictures, then exit.
   --help                  Show this help.
 
@@ -188,6 +191,28 @@ bool ParseOptions(Options& o, std::wstring& error) {
             }
         } else if (arg == L"--smooth") {
             o.smooth = true;
+        } else if (arg == L"--smooth-look") {
+            if (const wchar_t* v = needValue(i)) {
+                const std::wstring look = v;
+                if (look == L"clean" || look == L"fluid") {
+                    o.smoothFluid = look == L"fluid";
+                } else {
+                    error = L"Unknown Smooth mode look: " + look + L" (use clean or fluid)";
+                    ok = false;
+                }
+            }
+        } else if (arg == L"--smooth-motion") {
+            if (const wchar_t* v = needValue(i)) {
+                const std::wstring motion = v;
+                if (motion == L"precise" || motion == L"blocks") {
+                    o.smoothPrecise = motion == L"precise";
+                } else {
+                    error = L"Unknown Smooth mode motion: " + motion + L" (use precise or blocks)";
+                    ok = false;
+                }
+            }
+        } else if (arg == L"--restore") {
+            o.restore = true;
         } else if (arg == L"--self-test") {
             o.selfTest = true;
         } else {

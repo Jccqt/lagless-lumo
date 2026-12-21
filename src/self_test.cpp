@@ -5,6 +5,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdarg>
 #include <cstdint>
@@ -15,6 +16,7 @@
 #include "frame_gen.h"
 #include "log.h"
 #include "renderer.h"
+#include "restorer.h"
 #include "shader_compile.h"
 #include "upscaler.h"
 
@@ -169,10 +171,12 @@ double MeanDiff(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, UI
 // The scene moves (dx, dy) pixels between two real frames; the in-between
 // frame should show it moved halfway.
 void TestSmoothMode(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11VertexShader* vs,
-                    ID3D11SamplerState* sampler, int dx, int dy, bool full) {
-    Note(L"Smooth mode, picture moving %d, %d pixels:", dx, dy);
+                    ID3D11SamplerState* sampler, int dx, int dy, bool full, bool precise = true) {
+    Note(L"Smooth mode%s, picture moving %d, %d pixels:", precise ? L"" : L" (block motion only)",
+         dx, dy);
     FrameGenerator gen;
     gen.Init(device, context, vs, sampler);
+    gen.SetPrecise(precise);
     const auto a = Scene(0, 0);
     const auto b = Scene(dx, dy);
     const auto expected = Scene(dx / 2, dy / 2);
@@ -217,6 +221,44 @@ void TestSmoothMode(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Ve
         }
     }
     Expect(hudExact, L"Smooth mode: a still HUD stays exactly as it was");
+
+    // Precise motion: inside the picture it should find the pan, and trust it.
+    std::vector<float> motion;
+    UINT mw = 0, mh = 0;
+    if (precise && gen.ReadCheckedMotion(motion, mw, mh)) {
+        double sx = 0.0, sy = 0.0, st = 0.0, worst = 0.0;
+        size_t n = 0;
+        const UINT m = margin / 4 + 2;
+        for (UINT y = m; y + m < mh; ++y) {
+            for (UINT x = m; x + m < mw; ++x) {
+                const float* v = &motion[(static_cast<size_t>(y) * mw + x) * 4];
+                sx += v[0];
+                sy += v[1];
+                st += v[2];
+                worst = std::max(worst, static_cast<double>(std::hypot(v[0] - dx, v[1] - dy) * v[2]));
+                ++n;
+            }
+        }
+        if (n) {
+            sx /= n;
+            sy /= n;
+            st /= n;
+        }
+        Note(L"Smooth mode: precise motion found %.2f, %.2f pixels on average (true: %d, %d), "
+             L"trusted %.0f%%; the worst trusted miss is %.2f pixels.", sx, sy, dx, dy, st * 100.0, worst);
+        const bool found = n && std::abs(sx - dx) < 0.5 && std::abs(sy - dy) < 0.5 && st > 0.5;
+        if (std::abs(dx) + std::abs(dy) <= 64) {
+            Expect(found, L"Smooth mode: precise motion finds the pan and trusts it");
+        } else {
+            // On this small test picture its coarsest size is only 1/16, too
+            // coarse to reach so far: it must then not trust what it found
+            // (the block guesses take over, checked above).
+            Expect(found || st < 0.5,
+                   L"Smooth mode: precise motion finds a long pan, or doesn't trust a wrong one");
+        }
+    } else if (precise) {
+        Expect(false, L"Smooth mode: read the precise motion back");
+    }
     if (!full) {
         gen.Shutdown();
         return;
@@ -246,10 +288,12 @@ void TestSmoothMode(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Ve
 // pixel must match either the true halfway picture or the newer real one
 // (where Smooth mode wasn't sure and showed the real frame): no ghost, no
 // tearing, not dragged along with the background.
-void TestSmallObject(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11VertexShader* vs,
-                     ID3D11SamplerState* sampler, int moveX, int moveY, int pan) {
-    Note(L"Smooth mode, a small box moving %d, %d pixels while the picture pans %d:", moveX, moveY,
-         pan);
+double TestSmallObject(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11VertexShader* vs,
+                       ID3D11SamplerState* sampler, int moveX, int moveY, int pan, bool fluid,
+                       bool precise) {
+    Note(L"Smooth mode (%s look%s), a small box moving %d, %d pixels while the picture pans %d:",
+         fluid ? L"fluid" : L"clean", precise ? L", precise motion" : L", block motion only", moveX,
+         moveY, pan);
     const int x0 = 300, y0 = 160;
     auto a = Scene(0, 0);
     auto b = Scene(pan, 0);
@@ -259,24 +303,26 @@ void TestSmallObject(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11V
     AddBox(expected, x0 + moveX / 2, y0 + moveY / 2);
     FrameGenerator gen;
     gen.Init(device, context, vs, sampler);
+    gen.SetFluid(fluid);
+    gen.SetPrecise(precise);
     ComPtr<ID3D11Texture2D> texA, texB;
     ComPtr<ID3D11ShaderResourceView> srvA, srvB;
     if (!MakeRgb(device, a, kWidth, kHeight, texA, srvA) ||
         !MakeRgb(device, b, kWidth, kHeight, texB, srvB)) {
         Expect(false, L"Smooth mode: make test pictures");
-        return;
+        return 1e9;
     }
     gen.OnNewFrame(texA.Get(), srvA.Get(), kWidth, kHeight, false);
     if (!gen.OnNewFrame(texB.Get(), srvB.Get(), kWidth, kHeight, true)) {
         Expect(false, L"Smooth mode: an in-between frame is drawn");
-        return;
+        return 1e9;
     }
     ComPtr<ID3D11Resource> mid;
     gen.InBetweenSrv()->GetResource(&mid);
     const auto got = ReadBack(device, context, mid.Get(), kWidth, kHeight);
     if (got.empty()) {
         Expect(false, L"Smooth mode: read the in-between frame back");
-        return;
+        return 1e9;
     }
     std::vector<uint8_t> blend(a.size());
     for (size_t i = 0; i < a.size(); ++i) blend[i] = static_cast<uint8_t>((a[i] + b[i] + 1) / 2);
@@ -304,6 +350,184 @@ void TestSmallObject(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11V
          L"the newer picture (a plain mix: %.2f).", err, blendErr);
     Expect(err < 3.0 && err < blendErr * 0.35, L"Smooth mode: the small box doesn't ghost or tear");
     gen.Shutdown();
+    return err;
+}
+
+// Bilinear stretch of an RGBA picture, pixel centres lined up the usual way
+// (like the Switch's scaler).
+std::vector<uint8_t> StretchRgba(const std::vector<uint8_t>& src, int sw, int sh, int dw, int dh) {
+    std::vector<uint8_t> out(static_cast<size_t>(dw) * dh * 4);
+    for (int y = 0; y < dh; ++y) {
+        const double fy = (y + 0.5) * sh / dh - 0.5;
+        const int y0 = static_cast<int>(std::floor(fy));
+        const double ty = fy - y0;
+        const int ya = std::clamp(y0, 0, sh - 1), yb = std::clamp(y0 + 1, 0, sh - 1);
+        for (int x = 0; x < dw; ++x) {
+            const double fx = (x + 0.5) * sw / dw - 0.5;
+            const int x0 = static_cast<int>(std::floor(fx));
+            const double tx = fx - x0;
+            const int xa = std::clamp(x0, 0, sw - 1), xb = std::clamp(x0 + 1, 0, sw - 1);
+            for (int c = 0; c < 4; ++c) {
+                auto at = [&](int xx, int yy) {
+                    return static_cast<double>(src[(static_cast<size_t>(yy) * sw + xx) * 4 + c]);
+                };
+                const double v = (at(xa, ya) * (1 - tx) + at(xb, ya) * tx) * (1 - ty) +
+                                 (at(xa, yb) * (1 - tx) + at(xb, yb) * tx) * ty;
+                out[(static_cast<size_t>(y) * dw + x) * 4 + c] = static_cast<uint8_t>(v + 0.5);
+            }
+        }
+    }
+    return out;
+}
+
+#include "restore_weights.inc"
+
+// Restore's network on the CPU, straight from the trained weights, the way
+// tools/restore/train.py defines it (edges repeat the outermost pixel).
+// rgba: w x h; phase: the stretch's groups start at (offsetX, offsetY), or
+// unknown. Returns RGB in 0..255.
+std::vector<double> RestoreOnCpu(const std::vector<uint8_t>& rgba, int w, int h,
+                                 const StretchInfo& stretch) {
+    const bool known = stretch.period == 3;
+    const size_t n = static_cast<size_t>(w) * h;
+    std::vector<double> input(n * 9, 0.0);  // RGB, then y phase and x phase one-hot
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            double* in = &input[(static_cast<size_t>(y) * w + x) * 9];
+            for (int c = 0; c < 3; ++c) in[c] = rgba[(static_cast<size_t>(y) * w + x) * 4 + c] / 255.0;
+            if (known) {
+                in[3 + (y + 3 - stretch.offsetY) % 3] = 1.0;
+                in[6 + (x + 3 - stretch.offsetX) % 3] = 1.0;
+            }
+        }
+    }
+    // Layer 0 reads the input (9 channels); each later layer reads the CReLU
+    // (positive part, then negative part) of the one before (8 channels).
+    std::vector<std::vector<double>> layers;
+    auto conv = [&](const std::vector<double>& src, int inCh, const float* weights,
+                    const float* bias, bool crelu) {
+        std::vector<double> out(n * 4, 0.0);
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                double acc[4] = {bias[0], bias[1], bias[2], bias[3]};
+                for (int dy = 0; dy < 3; ++dy) {
+                    const int yy = std::clamp(y + dy - 1, 0, h - 1);
+                    for (int dx = 0; dx < 3; ++dx) {
+                        const int xx = std::clamp(x + dx - 1, 0, w - 1);
+                        const size_t at = static_cast<size_t>(yy) * w + xx;
+                        for (int i = 0; i < inCh; ++i) {
+                            double v;
+                            if (!crelu) {
+                                v = src[at * 9 + i];
+                            } else {
+                                const double u = src[at * 4 + (i % 4)];
+                                v = i < 4 ? std::max(u, 0.0) : std::max(-u, 0.0);
+                            }
+                            if (v == 0.0) continue;
+                            const float* wr = weights + ((dy * 3 + dx) * inCh + i) * 4;
+                            for (int o = 0; o < 4; ++o) acc[o] += v * wr[o];
+                        }
+                    }
+                }
+                for (int o = 0; o < 4; ++o) out[(static_cast<size_t>(y) * w + x) * 4 + o] = acc[o];
+            }
+        }
+        return out;
+    };
+    layers.push_back(conv(input, 9, &kRestore_w0[0][0][0][0], kRestore_b0, false));
+    const float* ws[5] = {&kRestore_w1[0][0][0][0], &kRestore_w2[0][0][0][0], &kRestore_w3[0][0][0][0],
+                          &kRestore_w4[0][0][0][0], &kRestore_w5[0][0][0][0]};
+    const float* bs[5] = {kRestore_b1, kRestore_b2, kRestore_b3, kRestore_b4, kRestore_b5};
+    for (int l = 0; l < 5; ++l) layers.push_back(conv(layers.back(), 8, ws[l], bs[l], true));
+    std::vector<double> out(n * 3);
+    for (size_t i = 0; i < n; ++i) {
+        double rgb[3];
+        for (int c = 0; c < 3; ++c) {
+            rgb[c] = input[i * 9 + c] + kRestore_bo[c];
+            for (int k = 0; k < 6; ++k) rgb[c] += input[i * 9 + 3 + k] * kRestore_po[k][c];
+        }
+        for (size_t l = 0; l < layers.size(); ++l) {
+            for (int k = 0; k < 8; ++k) {
+                const double u = layers[l][i * 4 + (k % 4)];
+                const double v = k < 4 ? std::max(u, 0.0) : std::max(-u, 0.0);
+                for (int c = 0; c < 3; ++c) rgb[c] += v * kRestore_wo[l * 8 + k][c];
+            }
+        }
+        for (int c = 0; c < 3; ++c) out[i * 3 + c] = std::clamp(rgb[c], 0.0, 1.0) * 255.0;
+    }
+    return out;
+}
+
+// Restore on a picture drawn at 640x360 and stretched by 1.5 to 960x540, the
+// way the Switch stretches 720p to 1080p: the stretch must be found, and the
+// GPU must give the same picture as the trained network run on the CPU. (How
+// much it helps is measured on real Switch footage, see tools/restore.)
+void TestRestore(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11VertexShader* vs) {
+    Note(L"Restore, a picture stretched by 1.5:");
+    const int w = 640, h = 360, sw = 960, sh = 540;
+    std::vector<uint8_t> drawn(static_cast<size_t>(w) * h * 4);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            uint8_t* p = &drawn[(static_cast<size_t>(y) * w + x) * 4];
+            for (int c = 0; c < 3; ++c) p[c] = SceneValue(x, y, c);
+            p[3] = 255;
+        }
+    }
+    const auto stretched = StretchRgba(drawn, w, h, sw, sh);
+
+    // The detector finds the stretch and where its groups start.
+    std::vector<uint8_t> luma(static_cast<size_t>(sw) * sh);
+    for (size_t i = 0; i < luma.size(); ++i) {
+        luma[i] = static_cast<uint8_t>((stretched[i * 4] * 54 + stretched[i * 4 + 1] * 183 +
+                                        stretched[i * 4 + 2] * 19) / 256);
+    }
+    const StretchInfo found = DetectStretch(luma.data(), sw, sw, sh, 1);
+    Note(L"Restore: stretch found every %d pixels, groups offset %d, %d.", found.period,
+         found.offsetX, found.offsetY);
+    Expect(found.period == 3 && found.offsetX == 0 && found.offsetY == 0,
+           L"Restore: the 720p-style stretch is found");
+
+    ComPtr<ID3D11Texture2D> inTex, outTex;
+    ComPtr<ID3D11ShaderResourceView> inSrv, outSrv;
+    ComPtr<ID3D11RenderTargetView> outRtv;
+    if (!MakeRgb(device, stretched, sw, sh, inTex, inSrv) ||
+        !MakeRgb(device, std::vector<uint8_t>(), sw, sh, outTex, outSrv) ||
+        FAILED(device->CreateRenderTargetView(outTex.Get(), nullptr, &outRtv))) {
+        Expect(false, L"Restore: make test pictures");
+        return;
+    }
+    Restorer restorer;
+    restorer.Init(device, context, vs);
+    const bool ran = restorer.Run(inSrv.Get(), sw, sh, found, outRtv.Get());
+    Expect(ran && !restorer.Failed(), L"Restore: shaders compile and the picture is restored");
+    if (!ran) return;
+    const auto restored = ReadBack(device, context, outTex.Get(), sw, sh);
+    if (restored.empty()) {
+        Expect(false, L"Restore: read the restored picture back");
+        return;
+    }
+    // The GPU must match the network as trained, run on the CPU, edges included.
+    const auto reference = RestoreOnCpu(stretched, sw, sh, found);
+    double worst = 0.0, total = 0.0, change = 0.0, count = 0.0;
+    for (int y = 0; y < sh; ++y) {
+        for (int x = 0; x < sw; ++x) {
+            const size_t i = static_cast<size_t>(y) * sw + x;
+            for (int c = 0; c < 3; ++c) {
+                const double d = std::abs(restored[i * 4 + c] - reference[i * 3 + c]);
+                worst = std::max(worst, d);
+                total += d;
+                change += std::abs(static_cast<double>(restored[i * 4 + c]) - stretched[i * 4 + c]);
+                count += 1.0;
+            }
+        }
+    }
+    Note(L"Restore: the GPU differs from the CPU reference by %.3f levels on average, %.1f at most; "
+         L"it changed the picture by %.2f levels on average.",
+         total / count, worst, change / count);
+    Expect(worst <= 2.0, L"Restore: the GPU matches the trained network");
+    Expect(change / count > 0.1 && change / count < 8.0,
+           L"Restore: changes the picture, but only a little");
+    restorer.Shutdown();
 }
 
 void TestFsr1(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11VertexShader* vs,
@@ -390,8 +614,19 @@ int RunSelfTest() {
     TestSmoothMode(device.Get(), context.Get(), vs.Get(), sampler.Get(), -6, 10, false);
     TestSmoothMode(device.Get(), context.Get(), vs.Get(), sampler.Get(), 40, -16, false);
     TestSmoothMode(device.Get(), context.Get(), vs.Get(), sampler.Get(), 96, 24, false);
-    TestSmallObject(device.Get(), context.Get(), vs.Get(), sampler.Get(), 16, 0, 4);
-    TestSmallObject(device.Get(), context.Get(), vs.Get(), sampler.Get(), -12, 10, -6);
+    TestSmoothMode(device.Get(), context.Get(), vs.Get(), sampler.Get(), 40, -16, false, false);
+    for (bool fluid : {false, true}) {
+        for (const auto& m : {std::array<int, 3>{16, 0, 4}, std::array<int, 3>{-12, 10, -6}}) {
+            const double blocks = TestSmallObject(device.Get(), context.Get(), vs.Get(),
+                                                  sampler.Get(), m[0], m[1], m[2], fluid, false);
+            const double precise = TestSmallObject(device.Get(), context.Get(), vs.Get(),
+                                                   sampler.Get(), m[0], m[1], m[2], fluid, true);
+            Expect(precise <= blocks + 0.5,
+                   L"Smooth mode: precise motion is not clearly worse around the box than block "
+                   L"motion");
+        }
+    }
+    TestRestore(device.Get(), context.Get(), vs.Get());
     TestFsr1(device.Get(), context.Get(), vs.Get(), sampler.Get());
 
     report += failures ? L"Self-test FAILED.\n" : L"Self-test passed.\n";
