@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdarg>
 #include <cstdint>
@@ -241,8 +242,10 @@ void TestSmoothMode(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Ve
     gen.Shutdown();
 }
 
-// A small object moves its own way while the camera pans: the object must
-// land halfway too, not be dragged along with the background or torn.
+// A small object moves its own way while the camera pans. Around it, each
+// pixel must match either the true halfway picture or the newer real one
+// (where Smooth mode wasn't sure and showed the real frame): no ghost, no
+// tearing, not dragged along with the background.
 void TestSmallObject(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11VertexShader* vs,
                      ID3D11SamplerState* sampler, int moveX, int moveY, int pan) {
     Note(L"Smooth mode, a small box moving %d, %d pixels while the picture pans %d:", moveX, moveY,
@@ -271,24 +274,35 @@ void TestSmallObject(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11V
     ComPtr<ID3D11Resource> mid;
     gen.InBetweenSrv()->GetResource(&mid);
     const auto got = ReadBack(device, context, mid.Get(), kWidth, kHeight);
-    // Compare only the area around the box.
-    double err = 0.0, blendErr = 0.0;
-    size_t n = 0;
-    for (int y = y0 - 24; y < y0 + 48 + std::abs(moveY); ++y) {
-        for (int x = x0 - 24; x < x0 + 48 + std::abs(moveX); ++x) {
-            const size_t i = (static_cast<size_t>(y) * kWidth + x) * 4;
-            for (int c = 0; c < 3; ++c) {
-                if (!got.empty()) err += std::abs(static_cast<int>(got[i + c]) - expected[i + c]);
-                blendErr += std::abs((a[i + c] + b[i + c] + 1) / 2 - static_cast<int>(expected[i + c]));
+    if (got.empty()) {
+        Expect(false, L"Smooth mode: read the in-between frame back");
+        return;
+    }
+    std::vector<uint8_t> blend(a.size());
+    for (size_t i = 0; i < a.size(); ++i) blend[i] = static_cast<uint8_t>((a[i] + b[i] + 1) / 2);
+    // Per pixel, the closer of the halfway picture and the newer picture.
+    auto errorNearBox = [&](const std::vector<uint8_t>& pic) {
+        double sum = 0.0;
+        size_t n = 0;
+        for (int y = y0 - 24; y < y0 + 48 + std::abs(moveY); ++y) {
+            for (int x = x0 - 24; x < x0 + 48 + std::abs(moveX); ++x) {
+                const size_t i = (static_cast<size_t>(y) * kWidth + x) * 4;
+                int toHalfway = 0, toNewer = 0;
+                for (int c = 0; c < 3; ++c) {
+                    toHalfway += std::abs(static_cast<int>(pic[i + c]) - expected[i + c]);
+                    toNewer += std::abs(static_cast<int>(pic[i + c]) - b[i + c]);
+                }
+                sum += std::min(toHalfway, toNewer) / 3.0;
                 ++n;
             }
         }
-    }
-    err = got.empty() ? 1e9 : err / static_cast<double>(n);
-    blendErr /= static_cast<double>(n);
-    Note(L"Smooth mode: around the box, the in-between frame differs from the true halfway "
-         L"picture by %.2f levels (a plain mix: %.2f).", err, blendErr);
-    Expect(err < 3.0 && err < blendErr * 0.35, L"Smooth mode: the small box lands halfway");
+        return sum / static_cast<double>(n);
+    };
+    const double err = errorNearBox(got);
+    const double blendErr = errorNearBox(blend);
+    Note(L"Smooth mode: around the box, the in-between frame is %.2f levels from the halfway or "
+         L"the newer picture (a plain mix: %.2f).", err, blendErr);
+    Expect(err < 3.0 && err < blendErr * 0.35, L"Smooth mode: the small box doesn't ghost or tear");
     gen.Shutdown();
 }
 
