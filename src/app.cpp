@@ -44,15 +44,20 @@ enum : UINT {
     kCmdStartFullscreen,
     kCmdReset,
     kCmdJustInTime,
+    kCmdSmooth,
     kCmdExpandDevice = 5000,  // open or close a list in the panel
     kCmdExpandFormat,
     kCmdExpandSound,
     kCmdExpandPreset,
+    kCmdExpandUpscaler,
     kCmdExpandLast = kCmdExpandSound + 10,  // room for more lists
     kCmdKey = 6000,           // + hotkey action: wait for a new key
     kCmdResetKeys = 6100,
     kCmdPresetNone = 7000,
     kCmdPreset = 7001,        // + preset position
+    kCmdUpscalerOff = 7500,
+    kCmdUpscalerFsr1,
+    kCmdUpscalerFsr1Sharp,
     kCmdScreenshot = 8000,
     kCmdRecord,
     kCmdMinimizePause,
@@ -194,6 +199,9 @@ int App::Run() {
     renderer_.SetVsync(options_.vsync);
     justInTime_ = options_.justInTime;
     renderer_.SetFullRange(options_.fullRange);
+    renderer_.SetUpscaler(options_.upscaler);
+    smooth_ = options_.smooth;
+    renderer_.SetSmooth(options_.smooth);
 
     // Settings can also be opened from the window's system menu (Alt+Space).
     if (HMENU system = GetSystemMenu(hwnd_, FALSE)) {
@@ -510,6 +518,28 @@ void App::RenderLoop() {
     };
     bool pending = false;
     LONGLONG arrival = 0, taken = 0, uploaded = 0;
+    // Smooth mode (see frame_gen_logic.h).
+    SmoothPacer pacer;
+    LumaGrid captureGrid, lastNewGrid;
+    bool smoothWasOn = false;
+    LONGLONG heldArrival = 0;     // arrival of the real frame waiting for its slot
+    bool presentingHeld = false;  // the next present shows a real frame that waited
+    // If the repeat that should carry a waiting real frame is late, show the
+    // real frame anyway after 1.5 captures.
+    const LONGLONG holdTimeout = qpcFrequency_.QuadPart * 25 / 1000;
+    auto addSmooth = [&](bool isNew, bool inBetween, double holdMs) {
+        std::lock_guard<std::mutex> lock(statsMutex_);
+        for (SmoothStats* st : {&titleSmooth_, &logSmooth_}) {
+            if (isNew) st->newFrames++;
+            if (inBetween) st->inBetween++;
+            if (holdMs >= 0.0) {
+                st->held++;
+                st->holdSum += holdMs;
+                st->holdMax = std::max(st->holdMax, holdMs);
+            }
+        }
+    };
+
     Microsoft::WRL::ComPtr<IMFSample> retired;  // released at the end of each pass
     FrameFormat retiredFormat;
     LONGLONG retiredArrival = 0;
@@ -587,12 +617,20 @@ void App::RenderLoop() {
         if (swapIndex != MAXDWORD) handles[count++] = swapEvent;
         if (holding) handles[count++] = holdTimer;
 
-        const DWORD r = WaitForMultipleObjects(count, handles, FALSE, INFINITE);
+        DWORD timeout = INFINITE;
+        if (pacer.Holding()) {
+            LARGE_INTEGER now;
+            QueryPerformanceCounter(&now);
+            const LONGLONG left = heldArrival + holdTimeout - now.QuadPart;
+            timeout = left <= 0 ? 0
+                                : static_cast<DWORD>(left * 1000 / qpcFrequency_.QuadPart + 1);
+        }
+        const DWORD r = WaitForMultipleObjects(count, handles, FALSE, timeout);
         if (r == WAIT_FAILED) {
             Log(L"The render thread could not wait: error %lu.", GetLastError());
             break;
         }
-        const DWORD index = r - WAIT_OBJECT_0;
+        const DWORD index = r == WAIT_TIMEOUT ? 100 : r - WAIT_OBJECT_0;  // 100: no handle
         if (index == 0) break;
 
         // Claim whatever else is already signaled, without waiting.
@@ -612,19 +650,67 @@ void App::RenderLoop() {
             redraw = true;
         }
 
+        // Smooth mode turned on or off: start fresh either way.
+        const bool smoothOn = smooth_.load();
+        if (smoothOn != smoothWasOn) {
+            pacer.Reset();
+            lastNewGrid = LumaGrid{};
+            renderer_.ForgetSmooth();
+            presentingHeld = false;
+            redraw = true;
+            smoothWasOn = smoothOn;
+        }
+        if (smoothOn && pacer.Holding()) {
+            LARGE_INTEGER now;
+            QueryPerformanceCounter(&now);
+            if (now.QuadPart - heldArrival >= holdTimeout) {
+                pacer.Release();
+                renderer_.ShowInBetween(false);  // the real frame is already on the GPU
+                if (pending) framesOverwritten_++;
+                pending = true;
+                arrival = heldArrival;
+                taken = uploaded = now.QuadPart;
+                presentingHeld = true;
+            }
+        }
+
         if (gotFrame) {
             CapturedFrame frame;
             if (capture_.TakeLatest(frame)) {
                 LARGE_INTEGER t;
                 QueryPerformanceCounter(&t);
                 const LONGLONG takenNow = t.QuadPart;
-                if (renderer_.UploadFrame(frame)) {
+                if (renderer_.UploadFrame(frame, smoothOn ? &captureGrid : nullptr)) {
                     QueryPerformanceCounter(&t);
                     if (pending) framesOverwritten_++;  // the screen never showed it
                     pending = true;
                     arrival = frame.arrivalQpc;
                     taken = takenNow;
                     uploaded = t.QuadPart;
+
+                    if (smoothOn) {
+                        // Is it a new real frame or the card repeating the last one?
+                        const LumaDiff diff = CompareLuma(lastNewGrid, captureGrid);
+                        const bool isNew = !IsRepeat(diff);
+                        const bool wasHolding = pacer.Holding();
+                        const SmoothAction action = pacer.OnCapture(
+                            isNew, IsSceneCut(diff), static_cast<double>(frame.arrivalQpc) * toMs);
+                        bool inBetween = false;
+                        if (isNew) {
+                            std::swap(lastNewGrid, captureGrid);
+                            inBetween = renderer_.PrepareSmooth(action == SmoothAction::ShowInBetween);
+                            if (action == SmoothAction::ShowInBetween && !inBetween) pacer.Release();
+                            QueryPerformanceCounter(&t);
+                            uploaded = t.QuadPart;  // making the in-between frame counts as copy time
+                        }
+                        renderer_.ShowInBetween(inBetween);
+                        if (inBetween) heldArrival = frame.arrivalQpc;
+                        // The repeat right after an in-between frame shows the
+                        // real frame, which waited for this slot.
+                        presentingHeld = wasHolding && !isNew;
+                        if (!presentingHeld) heldArrival = inBetween ? heldArrival : 0;
+                        addSmooth(isNew, inBetween, -1.0);
+                    }
                 }
                 // The frame is on the GPU now. Handing its buffer back to Media
                 // Foundation waits until after it is shown, so that work never
@@ -681,6 +767,12 @@ void App::RenderLoop() {
                 break;
             }
             QueryPerformanceCounter(&end);
+            if (pending && presentingHeld && heldArrival != 0) {
+                addSmooth(false, false, static_cast<double>(start.QuadPart - heldArrival) * toMs);
+                presentingHeld = false;
+                heldArrival = 0;
+            }
+            if (smoothOn) smoothGpuMs_ = renderer_.SmoothGpuMs();
             if (pending) {
                 const double stages[kStageCount] = {
                     (taken - arrival) * toMs, (uploaded - taken) * toMs,
@@ -724,6 +816,14 @@ void App::RenderLoop() {
 namespace {
 
 enum PanelTab { kTabVideo, kTabSound, kTabDisplay, kTabRecord, kTabKeys, kTabCount };
+
+const wchar_t* UpscalerLabel(UpscalerKind kind) {
+    switch (kind) {
+        case UpscalerKind::Fsr1: return L"FSR 1";
+        case UpscalerKind::Fsr1Sharp: return L"FSR 1, extra sharp";
+        default: return L"Off";
+    }
+}
 const wchar_t* const kTabNames[kTabCount] = {L"Video", L"Sound", L"Display", L"Recording",
                                              L"Hotkeys"};
 
@@ -829,6 +929,18 @@ void App::BuildPanelRows() {
                 renderer_.Vsync(), kCmdVsync);
             add(Kind::Toggle, L"Present just before refresh (vsync only)", L"",
                 options_.justInTime, kCmdJustInTime, renderer_.Vsync());
+            add(Kind::Choice, L"Upscaling", UpscalerLabel(options_.upscaler),
+                expanded_ == kCmdExpandUpscaler, kCmdExpandUpscaler);
+            if (expanded_ == kCmdExpandUpscaler) {
+                add(Kind::Option, L"Off (plain scaling)", L"",
+                    options_.upscaler == UpscalerKind::Off, kCmdUpscalerOff);
+                add(Kind::Option, L"FSR 1 (sharper edges, under 1 ms of GPU work)", L"",
+                    options_.upscaler == UpscalerKind::Fsr1, kCmdUpscalerFsr1);
+                add(Kind::Option, L"FSR 1, extra sharp", L"",
+                    options_.upscaler == UpscalerKind::Fsr1Sharp, kCmdUpscalerFsr1Sharp);
+            }
+            add(Kind::Toggle, L"Smooth mode: 30 fps games at 60 (adds about 17 ms)", L"",
+                options_.smooth, kCmdSmooth);
             add(Kind::Toggle, L"Fullscreen", KeyText(HotkeyAction::Fullscreen), fullscreen_,
                 kCmdFullscreen);
             add(Kind::Toggle, L"Start in fullscreen", L"", options_.fullscreen,
@@ -1300,6 +1412,14 @@ void App::HandleSettingsCommand(UINT command) {
         SaveSettings(saved_);
         Log(L"Save folder: the default, next to the app.");
         ShowToast(L"Recordings and screenshots go next to the app again.");
+    } else if (command == kCmdSmooth) {
+        SetSmooth(!options_.smooth);
+    } else if (command == kCmdUpscalerOff) {
+        SetUpscaler(UpscalerKind::Off);
+    } else if (command == kCmdUpscalerFsr1) {
+        SetUpscaler(UpscalerKind::Fsr1);
+    } else if (command == kCmdUpscalerFsr1Sharp) {
+        SetUpscaler(UpscalerKind::Fsr1Sharp);
     } else if (command == kCmdJustInTime) {
         options_.justInTime = saved_.justInTime = !options_.justInTime;
         justInTime_ = options_.justInTime;
@@ -1332,9 +1452,31 @@ void App::HandleSettingsCommand(UINT command) {
         renderer_.SetVsync(options_.vsync);
         renderer_.SetFullRange(options_.fullRange);
         justInTime_ = options_.justInTime;
+        renderer_.SetUpscaler(options_.upscaler);
+        smooth_ = options_.smooth;
+        renderer_.SetSmooth(options_.smooth);
         Log(L"Settings reset to defaults.");
         RequestRestart();
     }
+}
+
+void App::SetSmooth(bool on) {
+    options_.smooth = saved_.smooth = on;
+    renderer_.SetSmooth(on);
+    smooth_ = on;
+    SaveSettings(saved_);
+    Log(L"Smooth mode: %s.", on ? L"on" : L"off");
+    ShowToast(on ? L"Smooth mode on: 30 fps games show at 60, about 17 ms later."
+                 : L"Smooth mode off.");
+    WakeRenderThread();
+}
+
+void App::SetUpscaler(UpscalerKind kind) {
+    options_.upscaler = saved_.upscaler = kind;
+    renderer_.SetUpscaler(kind);
+    SaveSettings(saved_);
+    Log(L"Upscaling: %s.", UpscalerIniName(kind));
+    WakeRenderThread();  // redraw now, even with the video paused
 }
 
 // The keys and the menu share these, so both save the choice.
@@ -1376,10 +1518,26 @@ void App::UpdateTitle() {
     if (seconds <= 0.0) return;
 
     DelayStats stats;
+    SmoothStats smooth;
     {
         std::lock_guard<std::mutex> lock(statsMutex_);
         stats = titleStats_;
         titleStats_ = DelayStats{};
+        smooth = titleSmooth_;
+        titleSmooth_ = SmoothStats{};
+    }
+    // Smooth mode: the game's own frame rate, and what it is doing about it.
+    wchar_t smoothNote[160] = L"";
+    if (options_.smooth && options_.showStats) {
+        if (smooth.inBetween > 0) {
+            _snwprintf_s(smoothNote, _countof(smoothNote), _TRUNCATE,
+                         L"  |  smooth: game %.0f fps, +%.0f made/s, real frames +%.1f ms",
+                         smooth.newFrames / seconds, smooth.inBetween / seconds,
+                         smooth.held ? smooth.holdSum / smooth.held : 0.0);
+        } else {
+            _snwprintf_s(smoothNote, _countof(smoothNote), _TRUNCATE,
+                         L"  |  smooth: game %.0f fps, waiting for a steady 30", smooth.newFrames / seconds);
+        }
     }
     const uint64_t skippedNow = capture_.FramesReplaced() + framesOverwritten_.load();
     const uint64_t captured = capture_.FramesCaptured() - titleCapturedStart_;
@@ -1407,12 +1565,13 @@ void App::UpdateTitle() {
         _snwprintf_s(
             title, _countof(title), _TRUNCATE,
             L"%s  |  %ux%u %s %.0f Hz  |  in %.0f fps, shown %.0f fps, skipped %llu  |  "
-            L"in-app delay %.1f ms (max %.1f)%s  |  vsync %s  |  %s range%s",
+            L"in-app delay %.1f ms (max %.1f)%s  |  vsync %s  |  %s range%s%s",
             kAppName, f.width, f.height, SubtypeName(f.subtype).c_str(), f.Fps(),
             captured / seconds, stats.frames / seconds, static_cast<unsigned long long>(skipped),
             avgMs, stats.totalMax, screenNote, renderer_.Vsync() ? L"on" : L"off",
             renderer_.FullRange() ? L"full" : L"limited",
-            !audio_.Running() ? L"  |  no audio" : (audio_.Muted() ? L"  |  muted" : L""));
+            !audio_.Running() ? L"  |  no audio" : (audio_.Muted() ? L"  |  muted" : L""),
+            smoothNote);
     }
     if (recorder_.Recording()) {
         // A red dot and the time while recording, even with the stats off.
@@ -1486,10 +1645,20 @@ void App::CheckSetup(double inputFps) {
 // step that caused it.
 void App::LogDelay() {
     DelayStats s;
+    SmoothStats sm;
     {
         std::lock_guard<std::mutex> lock(statsMutex_);
         s = logStats_;
         logStats_ = DelayStats{};
+        sm = logSmooth_;
+        logSmooth_ = SmoothStats{};
+    }
+    if (smooth_.load() && sm.newFrames > 0) {
+        const double gpuMs = smoothGpuMs_.load();
+        Log(L"Smooth mode, last 10 s: %u new game frames, %u in-between frames shown; real frames "
+            L"waited avg %.2f ms, max %.2f ms for their slot; in-between frame GPU time %.2f ms.",
+            sm.newFrames, sm.inBetween, sm.held ? sm.holdSum / sm.held : 0.0, sm.holdMax,
+            gpuMs);
     }
     if (s.frames == 0) return;
     const double n = static_cast<double>(s.frames);

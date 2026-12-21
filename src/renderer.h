@@ -14,7 +14,11 @@
 
 #include <atomic>
 
+#include "frame_gen.h"
+#include "frame_gen_logic.h"
+#include "options.h"
 #include "overlay.h"
+#include "upscaler.h"
 #include "video_capture.h"
 
 namespace lumo {
@@ -31,7 +35,24 @@ public:
     HANDLE FrameLatencyWaitable() const { return waitable_; }
 
     // Copies a captured frame to the GPU (and, for YUY2, converts it to RGB).
-    bool UploadFrame(const CapturedFrame& frame);
+    // With grid, also samples its brightness for Smooth mode's repeat check.
+    bool UploadFrame(const CapturedFrame& frame, LumaGrid* grid = nullptr);
+
+    // Smooth mode, render thread only. Call after UploadFrame with each new
+    // real frame. With makeInBetween, draws the frame halfway between the
+    // previous real frame and this one; returns true if it did.
+    bool PrepareSmooth(bool makeInBetween);
+    // Present shows the in-between frame instead of the uploaded one.
+    void ShowInBetween(bool on) { showInBetween_ = on; }
+    // Forgets the previous real frame (Smooth mode turned off or paused).
+    void ForgetSmooth();
+    // GPU time of a recent in-between frame in ms, or negative if unknown.
+    double SmoothGpuMs() { return frameGen_.RecentGpuMs(); }
+
+    // Smooth mode and the upscaler need the frame as RGB; any thread may set these.
+    void SetSmooth(bool on) { smooth_ = on; }
+    void SetUpscaler(UpscalerKind kind) { upscaler_ = static_cast<int>(kind); }
+    UpscalerKind GetUpscaler() const { return static_cast<UpscalerKind>(upscaler_.load()); }
 
     // Draws the last uploaded frame (letterboxed), then the overlay if one is
     // given, and presents it. The settings button is a small ready-made
@@ -71,6 +92,7 @@ private:
     bool MapStaging(int& slot, D3D11_MAPPED_SUBRESOURCE& mapped);
     void UpdateConstants();
     void ConvertToRgb();
+    bool NeedsRgb() const { return smooth_.load() || upscaler_.load() != 0; }
     void ResetPipelineState();
 
     // Overlay drawing (Direct2D and DirectWrite on the same GPU device).
@@ -116,6 +138,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11PixelShader> nv12ScalePs_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> yuy2Ps_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> copyPs_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> nv12ToRgbPs_;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> linearSampler_;
     Microsoft::WRL::ComPtr<ID3D11Buffer> constants_;
 
@@ -128,11 +151,18 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Texture2D> planeB_;  // NV12: UV (R8G8)
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> planeASrv_;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> planeBSrv_;
-    // YUY2 only: the frame converted to RGB at its own size.
+    // The frame converted to RGB at its own size: always for YUY2, and for
+    // NV12 while Smooth mode or the upscaler needs it.
     Microsoft::WRL::ComPtr<ID3D11Texture2D> rgb_;
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView> rgbRtv_;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> rgbSrv_;
     bool hasFrame_ = false;
+    bool rgbReady_ = false;   // rgb_ holds the uploaded frame
+    bool showInBetween_ = false;
+    std::atomic<bool> smooth_{false};
+    std::atomic<int> upscaler_{0};
+    FrameGenerator frameGen_;
+    Upscaler upscalerPass_;
     int constantsRange_ = -1;  // color range the constant buffer holds; -1 = not set
 
     Microsoft::WRL::ComPtr<ID2D1Factory1> d2dFactory_;

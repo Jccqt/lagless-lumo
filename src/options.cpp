@@ -58,6 +58,23 @@ const wchar_t* PixelFormatName(PixelFormat format) {
     }
 }
 
+const wchar_t* UpscalerIniName(UpscalerKind kind) {
+    switch (kind) {
+        case UpscalerKind::Fsr1: return L"fsr1";
+        case UpscalerKind::Fsr1Sharp: return L"fsr1-sharp";
+        default: return L"off";
+    }
+}
+
+bool ParseUpscaler(const std::wstring& text, UpscalerKind& kind) {
+    const std::wstring t = Lower(text);
+    if (t == L"off" || t == L"none") kind = UpscalerKind::Off;
+    else if (t == L"fsr1" || t == L"fsr") kind = UpscalerKind::Fsr1;
+    else if (t == L"fsr1-sharp") kind = UpscalerKind::Fsr1Sharp;
+    else return false;
+    return true;
+}
+
 std::wstring HelpText() {
     return LR"(Lagless Lumo - a simple, low-latency viewer for HDMI capture cards.
 
@@ -77,6 +94,9 @@ Options given here override them for this run only.
   --fullscreen            Start in fullscreen.
   --vsync                 Start with vsync on (no tearing, up to one screen refresh more delay).
   --full-range            Treat the video as full-range (PC levels) instead of limited (TV levels).
+  --upscaler <u>          off, fsr1 or fsr1-sharp. Default off.
+  --smooth                Start with Smooth mode on (in-between frames for 30 fps games).
+  --self-test             Test the upscaler and Smooth mode on made-up pictures, then exit.
   --help                  Show this help.
 
 Keys (the defaults; change them in Settings > Hotkeys):
@@ -159,6 +179,17 @@ bool ParseOptions(Options& o, std::wstring& error) {
             o.vsync = true;
         } else if (arg == L"--full-range") {
             o.fullRange = true;
+        } else if (arg == L"--upscaler") {
+            if (const wchar_t* v = needValue(i)) {
+                if (!ParseUpscaler(v, o.upscaler)) {
+                    error = std::wstring(L"Unknown upscaler: ") + v;
+                    ok = false;
+                }
+            }
+        } else if (arg == L"--smooth") {
+            o.smooth = true;
+        } else if (arg == L"--self-test") {
+            o.selfTest = true;
         } else {
             error = std::wstring(L"Unknown option: ") + argv[i];
             ok = false;

@@ -21,6 +21,24 @@ endif()
 # the Visual C++ Redistributable.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
+# Shader sources are built into the .exe (see cmake/embed_files.cmake), so
+# it still runs on its own with no files next to it.
+set(LUMO_EMBEDDED_FILES
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/frame_gen.hlsl
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/fsr1.hlsl
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fsr1/ffx_a.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fsr1/ffx_fsr1.h
+)
+set(LUMO_EMBEDDED_CPP ${CMAKE_CURRENT_BINARY_DIR}/generated/embedded_files.cpp)
+string(REPLACE ";" "|" LUMO_EMBEDDED_ARG "${LUMO_EMBEDDED_FILES}")
+add_custom_command(
+    OUTPUT ${LUMO_EMBEDDED_CPP}
+    COMMAND ${CMAKE_COMMAND} -DOUTPUT=${LUMO_EMBEDDED_CPP} -DFILES=${LUMO_EMBEDDED_ARG}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_files.cmake
+    DEPENDS ${LUMO_EMBEDDED_FILES} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_files.cmake
+    COMMENT "Building the shader sources into the app"
+    VERBATIM)
+
 add_executable(LaglessLumo WIN32
     src/main.cpp
     src/app.cpp
@@ -31,6 +49,11 @@ add_executable(LaglessLumo WIN32
     src/crash_report.h
     src/device_info.cpp
     src/device_info.h
+    src/embedded_files.h
+    src/frame_gen.cpp
+    src/frame_gen.h
+    src/frame_gen_logic.cpp
+    src/frame_gen_logic.h
     src/frame_copy.cpp
     src/frame_copy.h
     src/hotkeys.cpp
@@ -53,9 +76,17 @@ add_executable(LaglessLumo WIN32
     src/settings.h
     src/screenshot.cpp
     src/screenshot.h
+    src/self_test.cpp
+    src/self_test.h
+    src/shader_compile.cpp
+    src/shader_compile.h
+    src/upscaler.cpp
+    src/upscaler.h
     src/video_capture.cpp
     src/video_capture.h
+    ${LUMO_EMBEDDED_CPP}
 )
+target_include_directories(LaglessLumo PRIVATE src)
 
 target_compile_definitions(LaglessLumo PRIVATE
     UNICODE _UNICODE
@@ -79,3 +110,18 @@ target_link_libraries(LaglessLumo PRIVATE
 )
 
 set_target_properties(LaglessLumo PROPERTIES OUTPUT_NAME "LaglessLumo")
+
+# Tests for Smooth mode's decisions. Plain C++, so they also build and run
+# on any computer: cmake --build build --target LaglessLumoTests
+add_executable(LaglessLumoTests
+    tests/frame_gen_logic_test.cpp
+    src/frame_gen_logic.cpp
+    src/frame_gen_logic.h
+)
+if(MSVC)
+    target_compile_options(LaglessLumoTests PRIVATE /W4 /permissive- /utf-8)
+else()
+    target_link_options(LaglessLumoTests PRIVATE -static)
+endif()
+enable_testing()
+add_test(NAME SmoothModeLogic COMMAND LaglessLumoTests)

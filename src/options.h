@@ -9,6 +9,9 @@ namespace lumo {
 
 enum class PixelFormat { Auto, NV12, YUY2, MJPG, RGB24 };
 
+// How the picture is scaled to the window. Off is plain bilinear filtering.
+enum class UpscalerKind { Off, Fsr1, Fsr1Sharp };
+
 struct Options {
     // Video
     int deviceIndex = -1;          // -1 = pick automatically
@@ -39,6 +42,10 @@ struct Options {
     bool justInTime = false;       // with vsync: hold each frame until just before the refresh
     std::wstring preset;           // game preset picked in the settings, "" = none
 
+    // Picture
+    UpscalerKind upscaler = UpscalerKind::Off;
+    bool smooth = false;           // Smooth mode: in-between frames for 30 fps games
+
     // Saving
     std::wstring saveFolder;       // where recordings and screenshots go, "" = next to the app
     bool recordWhenMinimized = false;  // false: minimizing pauses the recording
@@ -49,6 +56,7 @@ struct Options {
     // Actions
     bool list = false;
     bool help = false;
+    bool selfTest = false;
 };
 
 // Parses the process command line. On error, returns false and sets error.
@@ -61,5 +69,7 @@ const wchar_t* PixelFormatName(PixelFormat format);
 // Shared with the settings file. Return false if the text is not understood.
 bool ParseResolution(const std::wstring& text, int& width, int& height);
 bool ParsePixelFormat(const std::wstring& text, PixelFormat& format);
+const wchar_t* UpscalerIniName(UpscalerKind kind);
+bool ParseUpscaler(const std::wstring& text, UpscalerKind& kind);
 
 }  // namespace lumo

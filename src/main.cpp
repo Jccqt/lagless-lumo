@@ -10,6 +10,7 @@
 #include "device_info.h"
 #include "log.h"
 #include "options.h"
+#include "self_test.h"
 #include "settings.h"
 #include "video_capture.h"
 
@@ -106,6 +107,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         lumo::ConsolePrint(lumo::HelpText());
         lumo::LogShutdown();
         return 0;
+    }
+    if (options.selfTest) {
+        const int code = lumo::RunSelfTest();
+        lumo::LogShutdown();
+        return code;
     }
 
     HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
