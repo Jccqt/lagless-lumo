@@ -448,11 +448,6 @@ float4 ComposePS(VsOut i) : SV_Target {
         weight += w;
     }
     float3 color = sum / weight;
-    if (style == 0) {
-        // Clean look: where no guess fits, show the newer real frame.
-        const float u = uncIn.Load(int3(min(ip / 4, dstSize - 1), 0));
-        color = lerp(color, b0, u);
-    }
     if (precise != 0) {
         // Where the per-pixel motion passed its checks, follow it instead,
         // as far as it is trusted.
@@ -462,6 +457,13 @@ float4 ComposePS(VsOut i) : SV_Target {
             const float3 b = curRgb.SampleLevel(linearSampler, (p + 0.5 * m.xy) * inv, 0).rgb;
             color = lerp(color, 0.5 * (a + b), m.z);
         }
+    }
+    if (style == 0) {
+        // Clean look: where no guess fits, show the newer real frame. This
+        // comes last, so precise motion never brings a see-through double
+        // back into those areas.
+        const float u = uncIn.Load(int3(min(ip / 4, dstSize - 1), 0));
+        color = lerp(color, b0, u);
     }
     return float4(color, 1.0);
 }

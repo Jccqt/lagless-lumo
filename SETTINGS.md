@@ -372,10 +372,10 @@ guesses, so it never breaks a character into pieces.
 
 - **Default:** on (only matters while Smooth mode is on).
 - **How much it helps:** on 19 hard test frames from a Switch recording (two real pictures 66 ms
-  apart, twice the usual gap), it scored closer to the true middle picture in every one, by
-  about 0.3 dB in the fluid look and about 1 dB in the clean look. A modest gain, not a new kind of
-  picture: what a character uncovers, and very fast motion, still can't be followed from the
-  picture alone.
+  apart, twice the usual gap), it scored closer to the true middle picture in every one: by about
+  0.3 dB in the fluid look and 0.1 dB in the clean look, where areas it can't follow still show the
+  newer real picture so nothing ghosts. A modest gain, not a new kind of picture: what a character
+  uncovers, and very fast motion, still can't be followed from the picture alone.
 - **Effect on delay:** no frames wait for it. It's extra work for the graphics card on each
   in-between frame; the log shows Smooth mode's GPU time every 10 seconds.
 - **Change it when:** you want to compare with block motion only, or your graphics card is slow.
