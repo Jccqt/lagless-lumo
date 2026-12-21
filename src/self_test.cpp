@@ -23,7 +23,6 @@ namespace {
 
 constexpr UINT kWidth = 640;
 constexpr UINT kHeight = 360;
-constexpr int kShift = 8;  // pixels the picture moves between the two frames
 
 int failures = 0;
 std::wstring report;
@@ -47,6 +46,9 @@ void Expect(bool ok, const wchar_t* what) {
 // A busy, made-up scene: soft waves and blocks, so motion can be followed.
 // x is shifted to move the scene sideways. A small "HUD" box never moves.
 uint8_t SceneValue(int x, int y, int channel) {
+    // Shifted coordinates can go below 0; keep the pattern continuous there.
+    x += 4096;
+    y += 4096;
     const double fx = static_cast<double>(x);
     const double fy = static_cast<double>(y);
     double v = 128.0 + 50.0 * std::sin(fx * 0.13 + channel) * std::cos(fy * 0.09) +
@@ -57,14 +59,15 @@ uint8_t SceneValue(int x, int y, int channel) {
     return static_cast<uint8_t>(v);
 }
 
-std::vector<uint8_t> Scene(int shift) {
+std::vector<uint8_t> Scene(int shiftX, int shiftY = 0) {
     std::vector<uint8_t> rgba(static_cast<size_t>(kWidth) * kHeight * 4);
     for (UINT y = 0; y < kHeight; ++y) {
         for (UINT x = 0; x < kWidth; ++x) {
             uint8_t* p = &rgba[(static_cast<size_t>(y) * kWidth + x) * 4];
             const bool hud = x >= 24 && x < 120 && y >= 24 && y < 48;
             for (int c = 0; c < 3; ++c) {
-                p[c] = hud ? 250 : SceneValue(static_cast<int>(x) - shift, static_cast<int>(y), c);
+                p[c] = hud ? 250
+                           : SceneValue(static_cast<int>(x) - shiftX, static_cast<int>(y) - shiftY, c);
             }
             p[3] = 255;
         }
@@ -133,13 +136,16 @@ double MeanDiff(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, UI
     return n ? sum / static_cast<double>(n) : 1e9;
 }
 
+// The scene moves (dx, dy) pixels between two real frames; the in-between
+// frame should show it moved halfway.
 void TestSmoothMode(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11VertexShader* vs,
-                    ID3D11SamplerState* sampler) {
+                    ID3D11SamplerState* sampler, int dx, int dy, bool full) {
+    Note(L"Smooth mode, picture moving %d, %d pixels:", dx, dy);
     FrameGenerator gen;
     gen.Init(device, context, vs, sampler);
-    const auto a = Scene(0);
-    const auto b = Scene(kShift);
-    const auto expected = Scene(kShift / 2);
+    const auto a = Scene(0, 0);
+    const auto b = Scene(dx, dy);
+    const auto expected = Scene(dx / 2, dy / 2);
     ComPtr<ID3D11Texture2D> texA, texB;
     ComPtr<ID3D11ShaderResourceView> srvA, srvB;
     if (!MakeRgb(device, a, kWidth, kHeight, texA, srvA) ||
@@ -164,8 +170,9 @@ void TestSmoothMode(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Ve
     std::vector<uint8_t> blend(a.size());
     for (size_t i = 0; i < a.size(); ++i) blend[i] = static_cast<uint8_t>((a[i] + b[i] + 1) / 2);
 
-    const double err = MeanDiff(got, expected, kWidth, kHeight, 32);
-    const double blendErr = MeanDiff(blend, expected, kWidth, kHeight, 32);
+    const UINT margin = static_cast<UINT>(32 + std::abs(dx) / 2 + std::abs(dy) / 2);
+    const double err = MeanDiff(got, expected, kWidth, kHeight, margin);
+    const double blendErr = MeanDiff(blend, expected, kWidth, kHeight, margin);
     Note(L"Smooth mode: in-between frame differs from the true halfway picture by %.2f levels "
          L"(a plain 50/50 mix differs by %.2f).", err, blendErr);
     Expect(err < 3.0, L"Smooth mode: in-between frame is close to the true halfway picture");
@@ -180,6 +187,10 @@ void TestSmoothMode(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Ve
         }
     }
     Expect(hudExact, L"Smooth mode: a still HUD stays exactly as it was");
+    if (!full) {
+        gen.Shutdown();
+        return;
+    }
 
     // Two identical frames: the in-between frame is the same picture.
     gen.OnNewFrame(texB.Get(), srvB.Get(), kWidth, kHeight, false);
@@ -280,7 +291,9 @@ int RunSelfTest() {
         return 1;
     }
 
-    TestSmoothMode(device.Get(), context.Get(), vs.Get(), sampler.Get());
+    TestSmoothMode(device.Get(), context.Get(), vs.Get(), sampler.Get(), 8, 0, true);
+    TestSmoothMode(device.Get(), context.Get(), vs.Get(), sampler.Get(), -6, 10, false);
+    TestSmoothMode(device.Get(), context.Get(), vs.Get(), sampler.Get(), 40, -16, false);
     TestFsr1(device.Get(), context.Get(), vs.Get(), sampler.Get());
 
     report += failures ? L"Self-test FAILED.\n" : L"Self-test passed.\n";

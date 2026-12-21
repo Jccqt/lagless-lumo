@@ -622,9 +622,10 @@ bool Renderer::Present(const OverlayState* overlay) {
         if (rgbSource && up != UpscalerKind::Off && !upscalerPass_.Failed()) {
             const int x = static_cast<int>(vp.TopLeftX);
             const int y = static_cast<int>(vp.TopLeftY);
-            const UINT w = static_cast<UINT>(std::lround(vp.Width));
-            const UINT h = static_cast<UINT>(std::lround(vp.Height));
-            drawn = upscalerPass_.Draw(up, rgbSource, format_.width, format_.height, rtv, x, y, w, h);
+            const UINT outW = static_cast<UINT>(std::lround(vp.Width));
+            const UINT outH = static_cast<UINT>(std::lround(vp.Height));
+            drawn = upscalerPass_.Draw(up, rgbSource, format_.width, format_.height, rtv, x, y,
+                                       outW, outH);
             context_->OMSetRenderTargets(1, &rtv, nullptr);
         }
         if (!drawn) {
