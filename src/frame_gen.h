@@ -23,7 +23,7 @@ public:
     bool OnNewFrame(ID3D11Texture2D* rgb, ID3D11ShaderResourceView* rgbSrv, UINT width,
                     UINT height, bool makeInBetween);
 
-    ID3D11ShaderResourceView* InBetweenSrv() const { return midSrv_.Get(); }
+    ID3D11ShaderResourceView* InBetweenSrv() const { return mid_.srv.Get(); }
 
     // Forgets the previous frame (after a format change or a pause).
     void Forget() { hasPrevious_ = false; }
@@ -35,19 +35,18 @@ public:
     bool Failed() const { return failed_; }
 
 private:
+    // A texture with the views the passes need.
+    struct Surface {
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> tex;
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
+        Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> uav;
+        Microsoft::WRL::ComPtr<ID3D11RenderTargetView> rtv;
+        UINT width = 0, height = 0;
+    };
     struct Level {
-        UINT width = 0, height = 0;          // brightness copy size
-        UINT gridWidth = 0, gridHeight = 0;  // one motion vector per 4x4 pixels
-        Microsoft::WRL::ComPtr<ID3D11Texture2D> luma[2];
-        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> lumaSrv[2];
-        Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> lumaUav[2];
-        Microsoft::WRL::ComPtr<ID3D11Texture2D> field;
-        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> fieldSrv;
-        Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> fieldUav;
-        // A second field for the neighbour passes, which read one and write the other.
-        Microsoft::WRL::ComPtr<ID3D11Texture2D> spare;
-        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> spareSrv;
-        Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> spareUav;
+        Surface luma[2];  // brightness copies of the previous and newer frame
+        Surface field;    // one motion guess per 4x4 pixels
+        Surface spare;    // the neighbour passes write here and back
     };
     static constexpr int kLevels = 3;  // 1/4, 1/8 and 1/16 of the frame size
 
@@ -63,6 +62,7 @@ private:
     };
 
     bool CreateShaders();
+    bool MakeSurface(UINT width, UINT height, DXGI_FORMAT format, UINT bind, Surface& s);
     bool EnsureResources(UINT width, UINT height);
     void ReleaseResources();
     void SetConstants(const Constants& c);
@@ -70,7 +70,10 @@ private:
     void UnbindCompute();
     void BuildPyramid(ID3D11ShaderResourceView* rgbSrv, int slot);
     void Search(int prevSlot, int curSlot);
+    void Dense(int prevSlot, int curSlot);
+    void Mark(ID3D11ShaderResourceView* curSrv);
     void Warp(ID3D11ShaderResourceView* curSrv);
+    void UpdateHistory(ID3D11ShaderResourceView* curSrv);
 
     ID3D11Device* device_ = nullptr;
     ID3D11DeviceContext* context_ = nullptr;
@@ -79,24 +82,25 @@ private:
     bool shadersReady_ = false;
     bool failed_ = false;
 
-    Microsoft::WRL::ComPtr<ID3D11ComputeShader> lumaQuarterCs_;
-    Microsoft::WRL::ComPtr<ID3D11ComputeShader> halveCs_;
-    Microsoft::WRL::ComPtr<ID3D11ComputeShader> searchCs_;
-    Microsoft::WRL::ComPtr<ID3D11ComputeShader> propagateCs_;
-    Microsoft::WRL::ComPtr<ID3D11ComputeShader> medianCs_;
+    Microsoft::WRL::ComPtr<ID3D11ComputeShader> lumaQuarterCs_, halveCs_, halfLumaCs_;
+    Microsoft::WRL::ComPtr<ID3D11ComputeShader> searchCs_, propagateCs_, medianCs_;
+    Microsoft::WRL::ComPtr<ID3D11ComputeShader> denseCs_, refineCs_;
+    Microsoft::WRL::ComPtr<ID3D11ComputeShader> errorCs_, spreadMaxCs_, spreadBlurCs_;
+    Microsoft::WRL::ComPtr<ID3D11ComputeShader> confidenceCs_, historyCs_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> warpPs_;
     Microsoft::WRL::ComPtr<ID3D11Buffer> constants_;
 
     UINT width_ = 0, height_ = 0;
     Level levels_[kLevels];
-    Microsoft::WRL::ComPtr<ID3D11Texture2D> smoothField_;  // after the median filter
-    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> smoothFieldSrv_;
-    Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> smoothFieldUav_;
-    Microsoft::WRL::ComPtr<ID3D11Texture2D> prevRgb_;
-    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> prevRgbSrv_;
-    Microsoft::WRL::ComPtr<ID3D11Texture2D> mid_;
-    Microsoft::WRL::ComPtr<ID3D11RenderTargetView> midRtv_;
-    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> midSrv_;
+    Surface halfLuma_[2];   // brightness at 1/2 size, previous and newer frame
+    Surface median_;        // block guesses after the median filter
+    Surface dense_;         // one guess per 1/4-size pixel
+    Surface fine_;          // one guess per 1/2-size pixel
+    Surface marks_[2];      // where the guess misses (1/4 size), and a spare
+    Surface confidence_;    // 1x1: share of the picture marked
+    Surface history_;       // full size: real frames each pixel stayed still
+    Surface prevRgb_;
+    Surface mid_;
     int prevSlot_ = 0;
     bool hasPrevious_ = false;
 

@@ -92,6 +92,18 @@ std::vector<uint8_t> Scene(int shiftX, int shiftY = 0) {
     return rgba;
 }
 
+// A small red box, like a character, drawn over the scene.
+void AddBox(std::vector<uint8_t>& rgba, int x0, int y0) {
+    for (int y = y0; y < y0 + 24; ++y) {
+        for (int x = x0; x < x0 + 24; ++x) {
+            uint8_t* p = &rgba[(static_cast<size_t>(y) * kWidth + x) * 4];
+            p[0] = 230;
+            p[1] = 30;
+            p[2] = 30;
+        }
+    }
+}
+
 bool MakeRgb(ID3D11Device* device, const std::vector<uint8_t>& rgba, UINT width, UINT height,
              ComPtr<ID3D11Texture2D>& tex, ComPtr<ID3D11ShaderResourceView>& srv) {
     D3D11_TEXTURE2D_DESC d = {};
@@ -229,6 +241,57 @@ void TestSmoothMode(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Ve
     gen.Shutdown();
 }
 
+// A small object moves its own way while the camera pans: the object must
+// land halfway too, not be dragged along with the background or torn.
+void TestSmallObject(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11VertexShader* vs,
+                     ID3D11SamplerState* sampler, int moveX, int moveY, int pan) {
+    Note(L"Smooth mode, a small box moving %d, %d pixels while the picture pans %d:", moveX, moveY,
+         pan);
+    const int x0 = 300, y0 = 160;
+    auto a = Scene(0, 0);
+    auto b = Scene(pan, 0);
+    auto expected = Scene(pan / 2, 0);
+    AddBox(a, x0, y0);
+    AddBox(b, x0 + moveX, y0 + moveY);
+    AddBox(expected, x0 + moveX / 2, y0 + moveY / 2);
+    FrameGenerator gen;
+    gen.Init(device, context, vs, sampler);
+    ComPtr<ID3D11Texture2D> texA, texB;
+    ComPtr<ID3D11ShaderResourceView> srvA, srvB;
+    if (!MakeRgb(device, a, kWidth, kHeight, texA, srvA) ||
+        !MakeRgb(device, b, kWidth, kHeight, texB, srvB)) {
+        Expect(false, L"Smooth mode: make test pictures");
+        return;
+    }
+    gen.OnNewFrame(texA.Get(), srvA.Get(), kWidth, kHeight, false);
+    if (!gen.OnNewFrame(texB.Get(), srvB.Get(), kWidth, kHeight, true)) {
+        Expect(false, L"Smooth mode: an in-between frame is drawn");
+        return;
+    }
+    ComPtr<ID3D11Resource> mid;
+    gen.InBetweenSrv()->GetResource(&mid);
+    const auto got = ReadBack(device, context, mid.Get(), kWidth, kHeight);
+    // Compare only the area around the box.
+    double err = 0.0, blendErr = 0.0;
+    size_t n = 0;
+    for (int y = y0 - 24; y < y0 + 48 + std::abs(moveY); ++y) {
+        for (int x = x0 - 24; x < x0 + 48 + std::abs(moveX); ++x) {
+            const size_t i = (static_cast<size_t>(y) * kWidth + x) * 4;
+            for (int c = 0; c < 3; ++c) {
+                if (!got.empty()) err += std::abs(static_cast<int>(got[i + c]) - expected[i + c]);
+                blendErr += std::abs((a[i + c] + b[i + c] + 1) / 2 - static_cast<int>(expected[i + c]));
+                ++n;
+            }
+        }
+    }
+    err = got.empty() ? 1e9 : err / static_cast<double>(n);
+    blendErr /= static_cast<double>(n);
+    Note(L"Smooth mode: around the box, the in-between frame differs from the true halfway "
+         L"picture by %.2f levels (a plain mix: %.2f).", err, blendErr);
+    Expect(err < 3.0 && err < blendErr * 0.35, L"Smooth mode: the small box lands halfway");
+    gen.Shutdown();
+}
+
 void TestFsr1(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11VertexShader* vs,
               ID3D11SamplerState* sampler) {
     ComPtr<ID3DBlob> copyCode = CompileEmbedded("frame_gen.hlsl", "CopyPS", "ps_5_0");
@@ -313,6 +376,8 @@ int RunSelfTest() {
     TestSmoothMode(device.Get(), context.Get(), vs.Get(), sampler.Get(), -6, 10, false);
     TestSmoothMode(device.Get(), context.Get(), vs.Get(), sampler.Get(), 40, -16, false);
     TestSmoothMode(device.Get(), context.Get(), vs.Get(), sampler.Get(), 96, 24, false);
+    TestSmallObject(device.Get(), context.Get(), vs.Get(), sampler.Get(), 16, 0, 4);
+    TestSmallObject(device.Get(), context.Get(), vs.Get(), sampler.Get(), -12, 10, -6);
     TestFsr1(device.Get(), context.Get(), vs.Get(), sampler.Get());
 
     report += failures ? L"Self-test FAILED.\n" : L"Self-test passed.\n";
