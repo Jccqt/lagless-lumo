@@ -43,17 +43,33 @@ void Expect(bool ok, const wchar_t* what) {
     if (!ok) ++failures;
 }
 
-// A busy, made-up scene: soft waves and blocks, so motion can be followed.
-// x is shifted to move the scene sideways. A small "HUD" box never moves.
+// A made-up scene like a game's: soft "terrain" from three sizes of smooth
+// noise, plus solid boxes with hard edges. Shifting x and y moves it. A
+// small "HUD" box never moves.
+double Hash(int64_t ix, int64_t iy, int c) {
+    uint32_t h = static_cast<uint32_t>(ix * 374761393 + iy * 668265263 + c * 2147483647LL);
+    h = (h ^ (h >> 13)) * 1274126177u;
+    return static_cast<double>((h ^ (h >> 16)) & 0xFFFF) / 65535.0;
+}
+
+double Noise(int64_t x, int64_t y, double cell, int c) {
+    const double fx = static_cast<double>(x) / cell, fy = static_cast<double>(y) / cell;
+    const double flx = std::floor(fx), fly = std::floor(fy);
+    const int64_t ix = static_cast<int64_t>(flx), iy = static_cast<int64_t>(fly);
+    double tx = fx - flx, ty = fy - fly;
+    tx = tx * tx * (3.0 - 2.0 * tx);
+    ty = ty * ty * (3.0 - 2.0 * ty);
+    const double top = Hash(ix, iy, c) * (1.0 - tx) + Hash(ix + 1, iy, c) * tx;
+    const double bottom = Hash(ix, iy + 1, c) * (1.0 - tx) + Hash(ix + 1, iy + 1, c) * tx;
+    return top * (1.0 - ty) + bottom * ty;
+}
+
 uint8_t SceneValue(int x, int y, int channel) {
-    // Shifted coordinates can go below 0; keep the pattern continuous there.
-    x += 4096;
-    y += 4096;
-    const double fx = static_cast<double>(x);
-    const double fy = static_cast<double>(y);
-    double v = 128.0 + 50.0 * std::sin(fx * 0.13 + channel) * std::cos(fy * 0.09) +
-               30.0 * std::sin((fx + 2.0 * fy) * 0.045);
-    if (((x / 24) + (y / 24)) % 3 == 0) v += 35.0;
+    const int64_t X = static_cast<int64_t>(x) + 4096;  // stay positive when shifted
+    const int64_t Y = static_cast<int64_t>(y) + 4096;
+    double v = (0.45 * Noise(X, Y, 64.0, channel) + 0.3 * Noise(X, Y, 19.0, channel + 3) +
+                0.15 * Noise(X, Y, 7.0, channel + 6)) * 220.0 + 15.0;
+    if (((X / 53) * 7 + (Y / 41) * 3) % 11 == 0) v = 230.0 - channel * 40.0;
     if (v < 0.0) v = 0.0;
     if (v > 255.0) v = 255.0;
     return static_cast<uint8_t>(v);
@@ -294,6 +310,7 @@ int RunSelfTest() {
     TestSmoothMode(device.Get(), context.Get(), vs.Get(), sampler.Get(), 8, 0, true);
     TestSmoothMode(device.Get(), context.Get(), vs.Get(), sampler.Get(), -6, 10, false);
     TestSmoothMode(device.Get(), context.Get(), vs.Get(), sampler.Get(), 40, -16, false);
+    TestSmoothMode(device.Get(), context.Get(), vs.Get(), sampler.Get(), 96, 24, false);
     TestFsr1(device.Get(), context.Get(), vs.Get(), sampler.Get());
 
     report += failures ? L"Self-test FAILED.\n" : L"Self-test passed.\n";

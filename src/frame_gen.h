@@ -44,6 +44,10 @@ private:
         Microsoft::WRL::ComPtr<ID3D11Texture2D> field;
         Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> fieldSrv;
         Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> fieldUav;
+        // A second field for the neighbour passes, which read one and write the other.
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> spare;
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> spareSrv;
+        Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> spareUav;
     };
     static constexpr int kLevels = 3;  // 1/4, 1/8 and 1/16 of the frame size
 
@@ -78,6 +82,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11ComputeShader> lumaQuarterCs_;
     Microsoft::WRL::ComPtr<ID3D11ComputeShader> halveCs_;
     Microsoft::WRL::ComPtr<ID3D11ComputeShader> searchCs_;
+    Microsoft::WRL::ComPtr<ID3D11ComputeShader> propagateCs_;
     Microsoft::WRL::ComPtr<ID3D11ComputeShader> medianCs_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> warpPs_;
     Microsoft::WRL::ComPtr<ID3D11Buffer> constants_;

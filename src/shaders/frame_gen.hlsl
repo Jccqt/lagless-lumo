@@ -7,6 +7,8 @@
 //    guess is "symmetric": the block sits halfway, so it is looked up at
 //    -v/2 in the older frame and +v/2 in the newer one. That fills every
 //    pixel of the in-between frame exactly once, with no holes.
+//    PropagateCS then lets each block try its neighbours' guesses, which
+//    spreads good guesses into flat or repeating areas (run twice a level).
 // 3. MedianCS: replaces odd guesses with the most typical one nearby.
 // 4. WarpPS: draws the in-between frame at full size from both real frames.
 //    Pixels that did not change are copied exactly, so a still HUD stays
@@ -169,6 +171,33 @@ void SearchCS(uint3 id : SV_DispatchThreadID) {
 
     // Keep how well the chosen motion fits, without the preference term.
     fieldOut[b] = float4(best, BlockCost(b, best), 0.0);
+}
+
+// Each block tries the motion of its eight neighbours and keeps whichever
+// fits best. A neighbour's motion must fit a little better to win, so a
+// block's own good match is kept.
+[numthreads(8, 8, 1)]
+void PropagateCS(uint3 id : SV_DispatchThreadID) {
+    const int2 b = int2(id.xy);
+    if (any(b >= gridSize)) return;
+    float2 best = fieldIn.Load(int3(b, 0)).xy;
+    float bestFit = BlockCost(b, best);
+    float bestCost = bestFit;
+    [unroll] for (int y = -1; y <= 1; ++y) {
+        [unroll] for (int x = -1; x <= 1; ++x) {
+            if (x == 0 && y == 0) continue;
+            const int2 q = clamp(b + int2(x, y), int2(0, 0), gridSize - 1);
+            const float2 v = fieldIn.Load(int3(q, 0)).xy;
+            const float fit = BlockCost(b, v);
+            const float c = fit + 0.5 * penalty;
+            if (c < bestCost) {
+                bestCost = c;
+                bestFit = fit;
+                best = v;
+            }
+        }
+    }
+    fieldOut[b] = float4(best, bestFit, 0.0);
 }
 
 // The vector of the 3x3 neighbourhood closest to all the others (a "vector

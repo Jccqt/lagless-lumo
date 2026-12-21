@@ -47,6 +47,7 @@ void FrameGenerator::Shutdown() {
     lumaQuarterCs_.Reset();
     halveCs_.Reset();
     searchCs_.Reset();
+    propagateCs_.Reset();
     medianCs_.Reset();
     warpPs_.Reset();
     constants_.Reset();
@@ -62,6 +63,7 @@ bool FrameGenerator::CreateShaders() {
     ComPtr<ID3DBlob> luma = CompileEmbedded("frame_gen.hlsl", "LumaQuarterCS", "cs_5_0");
     ComPtr<ID3DBlob> halve = CompileEmbedded("frame_gen.hlsl", "HalveCS", "cs_5_0");
     ComPtr<ID3DBlob> search = CompileEmbedded("frame_gen.hlsl", "SearchCS", "cs_5_0");
+    ComPtr<ID3DBlob> propagate = CompileEmbedded("frame_gen.hlsl", "PropagateCS", "cs_5_0");
     ComPtr<ID3DBlob> median = CompileEmbedded("frame_gen.hlsl", "MedianCS", "cs_5_0");
     ComPtr<ID3DBlob> warp = CompileEmbedded("frame_gen.hlsl", "WarpPS", "ps_5_0");
     D3D11_BUFFER_DESC cb = {};
@@ -69,13 +71,15 @@ bool FrameGenerator::CreateShaders() {
     cb.Usage = D3D11_USAGE_DYNAMIC;
     cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     cb.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-    if (!luma || !halve || !search || !median || !warp ||
+    if (!luma || !halve || !search || !propagate || !median || !warp ||
         FAILED(device_->CreateComputeShader(luma->GetBufferPointer(), luma->GetBufferSize(),
                                             nullptr, &lumaQuarterCs_)) ||
         FAILED(device_->CreateComputeShader(halve->GetBufferPointer(), halve->GetBufferSize(),
                                             nullptr, &halveCs_)) ||
         FAILED(device_->CreateComputeShader(search->GetBufferPointer(), search->GetBufferSize(),
                                             nullptr, &searchCs_)) ||
+        FAILED(device_->CreateComputeShader(propagate->GetBufferPointer(),
+                                            propagate->GetBufferSize(), nullptr, &propagateCs_)) ||
         FAILED(device_->CreateComputeShader(median->GetBufferPointer(), median->GetBufferSize(),
                                             nullptr, &medianCs_)) ||
         FAILED(device_->CreatePixelShader(warp->GetBufferPointer(), warp->GetBufferSize(), nullptr,
@@ -135,7 +139,11 @@ bool FrameGenerator::EnsureResources(UINT width, UINT height) {
         if (!MakeTexture(device_, l.gridWidth, l.gridHeight, DXGI_FORMAT_R16G16B16A16_FLOAT,
                          readWrite, l.field) ||
             FAILED(device_->CreateShaderResourceView(l.field.Get(), nullptr, &l.fieldSrv)) ||
-            FAILED(device_->CreateUnorderedAccessView(l.field.Get(), nullptr, &l.fieldUav))) {
+            FAILED(device_->CreateUnorderedAccessView(l.field.Get(), nullptr, &l.fieldUav)) ||
+            !MakeTexture(device_, l.gridWidth, l.gridHeight, DXGI_FORMAT_R16G16B16A16_FLOAT,
+                         readWrite, l.spare) ||
+            FAILED(device_->CreateShaderResourceView(l.spare.Get(), nullptr, &l.spareSrv)) ||
+            FAILED(device_->CreateUnorderedAccessView(l.spare.Get(), nullptr, &l.spareUav))) {
             ReleaseResources();
             return false;
         }
@@ -244,6 +252,18 @@ void FrameGenerator::Search(int prevSlot, int curSlot) {
         context_->CSSetUnorderedAccessViews(1, 1, &uav, nullptr);
         Dispatch(searchCs_.Get(), l.gridWidth, l.gridHeight);
         UnbindCompute();
+
+        // Two neighbour passes: field -> spare -> field.
+        for (int pass = 0; pass < 2; ++pass) {
+            ID3D11ShaderResourceView* lumas[2] = {l.lumaSrv[prevSlot].Get(), l.lumaSrv[curSlot].Get()};
+            context_->CSSetShaderResources(2, 2, lumas);
+            ID3D11ShaderResourceView* in = pass == 0 ? l.fieldSrv.Get() : l.spareSrv.Get();
+            context_->CSSetShaderResources(5, 1, &in);
+            uav = pass == 0 ? l.spareUav.Get() : l.fieldUav.Get();
+            context_->CSSetUnorderedAccessViews(1, 1, &uav, nullptr);
+            Dispatch(propagateCs_.Get(), l.gridWidth, l.gridHeight);
+            UnbindCompute();
+        }
     }
 
     const Level& fine = levels_[0];
