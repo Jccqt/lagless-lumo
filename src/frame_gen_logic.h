@@ -1,0 +1,88 @@
+// Smooth mode's decisions, kept apart from Windows and the GPU so they can be
+// tested anywhere: spotting repeated frames, and choosing what to show for
+// each frame the capture card delivers.
+//
+// A Switch game running at 30 fps still sends 60 frames a second over HDMI:
+// each real frame arrives twice (new, repeat, new, repeat...). Smooth mode
+// shows a made-up in-between frame when a new real frame arrives, then shows
+// the real frame one capture later, in the slot its repeat would have used.
+// So real frames reach the screen one capture (about 16.7 ms) later than
+// with Smooth mode off, plus the time to draw the in-between frame.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace lumo {
+
+// Brightness of every 4th pixel in each direction: enough to tell a repeat
+// from a new frame, and small enough to compare in well under a millisecond.
+struct LumaGrid {
+    std::vector<uint8_t> values;
+    uint32_t width = 0;   // samples across
+    uint32_t height = 0;  // samples down
+};
+
+constexpr uint32_t kLumaGridStep = 4;
+
+// Samples an 8-bit brightness plane. bytesPerPixel is 1 for NV12's Y plane
+// and 2 for YUY2 (brightness is every other byte). A negative pitch walks
+// the rows upwards.
+void SampleLumaGrid(const uint8_t* plane, std::ptrdiff_t pitch, uint32_t width, uint32_t height,
+                    uint32_t bytesPerPixel, LumaGrid& out);
+
+struct LumaDiff {
+    bool valid = false;           // false when the grids differ in size or are empty
+    double mean = 0.0;            // average difference, in 8-bit levels
+    double changedFraction = 0.0; // share of samples that changed by more than 6 levels
+    int maxDiff = 0;              // largest single difference
+};
+
+LumaDiff CompareLuma(const LumaGrid& a, const LumaGrid& b);
+
+// A repeat is a near-exact copy: HDMI sends the same picture again bit for
+// bit, so the limits are tight. A slow pan still changes many samples a
+// little and counts as new.
+bool IsRepeat(const LumaDiff& d);
+
+// So different that there is no motion to follow (a cut, a menu opening):
+// better to show the new frame straight away than a muddled mix.
+bool IsSceneCut(const LumaDiff& d);
+
+enum class SmoothAction {
+    ShowCapture,    // show the frame just captured
+    ShowInBetween,  // show the made-up frame now; the real one waits one capture
+};
+
+class SmoothPacer {
+public:
+    // Call once for each captured frame. isNew: it differs from the last new
+    // frame. sceneCut: see IsSceneCut. arrivalMs: when it arrived, in
+    // milliseconds on any steady clock.
+    SmoothAction OnCapture(bool isNew, bool sceneCut, double arrivalMs);
+
+    // A real frame waits for its slot after an in-between frame.
+    bool Holding() const { return holding_; }
+    // When the waiting real frame arrived.
+    double HeldSinceMs() const { return heldSinceMs_; }
+    // Shows the waiting frame now (used when the next capture is late).
+    void Release() { holding_ = false; }
+
+    // The last captures followed the 30 fps pattern (new, repeat, new...).
+    bool Steady30() const;
+
+    void Reset();
+
+    // How many in-between captures must agree before Smooth mode starts.
+    static constexpr int kPatternLength = 6;
+
+private:
+    uint32_t history_ = 0;  // bit 0 is the newest capture; 1 = new frame
+    int count_ = 0;         // captures in history_, up to 32
+    bool holding_ = false;
+    double heldSinceMs_ = 0.0;
+    double lastNewMs_ = -1.0;
+};
+
+}  // namespace lumo
