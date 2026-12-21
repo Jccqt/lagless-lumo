@@ -247,9 +247,9 @@ void TestSmoothMode(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Ve
 // (where Smooth mode wasn't sure and showed the real frame): no ghost, no
 // tearing, not dragged along with the background.
 void TestSmallObject(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11VertexShader* vs,
-                     ID3D11SamplerState* sampler, int moveX, int moveY, int pan) {
-    Note(L"Smooth mode, a small box moving %d, %d pixels while the picture pans %d:", moveX, moveY,
-         pan);
+                     ID3D11SamplerState* sampler, int moveX, int moveY, int pan, bool fluid) {
+    Note(L"Smooth mode (%s look), a small box moving %d, %d pixels while the picture pans %d:",
+         fluid ? L"fluid" : L"clean", moveX, moveY, pan);
     const int x0 = 300, y0 = 160;
     auto a = Scene(0, 0);
     auto b = Scene(pan, 0);
@@ -259,6 +259,7 @@ void TestSmallObject(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11V
     AddBox(expected, x0 + moveX / 2, y0 + moveY / 2);
     FrameGenerator gen;
     gen.Init(device, context, vs, sampler);
+    gen.SetFluid(fluid);
     ComPtr<ID3D11Texture2D> texA, texB;
     ComPtr<ID3D11ShaderResourceView> srvA, srvB;
     if (!MakeRgb(device, a, kWidth, kHeight, texA, srvA) ||
@@ -390,8 +391,10 @@ int RunSelfTest() {
     TestSmoothMode(device.Get(), context.Get(), vs.Get(), sampler.Get(), -6, 10, false);
     TestSmoothMode(device.Get(), context.Get(), vs.Get(), sampler.Get(), 40, -16, false);
     TestSmoothMode(device.Get(), context.Get(), vs.Get(), sampler.Get(), 96, 24, false);
-    TestSmallObject(device.Get(), context.Get(), vs.Get(), sampler.Get(), 16, 0, 4);
-    TestSmallObject(device.Get(), context.Get(), vs.Get(), sampler.Get(), -12, 10, -6);
+    for (bool fluid : {false, true}) {
+        TestSmallObject(device.Get(), context.Get(), vs.Get(), sampler.Get(), 16, 0, 4, fluid);
+        TestSmallObject(device.Get(), context.Get(), vs.Get(), sampler.Get(), -12, 10, -6, fluid);
+    }
     TestFsr1(device.Get(), context.Get(), vs.Get(), sampler.Get());
 
     report += failures ? L"Self-test FAILED.\n" : L"Self-test passed.\n";

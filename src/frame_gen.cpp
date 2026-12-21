@@ -14,6 +14,7 @@ namespace {
 constexpr int kTopRadius = 8;      // coarsest level: +-8 px there is +-128 px at full size
 constexpr int kRefineRadius = 2;   // finer levels look +-2 px around their start
 constexpr float kPenalty = 0.25f;  // levels of difference per pixel of straying
+constexpr float kFitLevels = 32.0f;  // a guess that fits this many levels worse has 1/e the weight
 
 constexpr UINT kReadWrite = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
 
@@ -34,11 +35,11 @@ void FrameGenerator::Init(ID3D11Device* device, ID3D11DeviceContext* context,
 void FrameGenerator::Shutdown() {
     ReleaseResources();
     ComPtr<ID3D11ComputeShader>* shaders[] = {
-        &lumaQuarterCs_, &halveCs_,  &halfLumaCs_,  &searchCs_,     &propagateCs_,
-        &medianCs_,      &denseCs_,  &refineCs_,    &errorCs_,      &spreadMaxCs_,
-        &spreadBlurCs_,  &confidenceCs_, &historyCs_};
+        &lumaQuarterCs_, &halveCs_,     &halfLumaCs_,   &searchCs_,  &propagateCs_,
+        &medianCs_,      &costCs_,      &markCs_,       &spreadMaxCs_, &spreadBlurCs_,
+        &confidenceCs_,  &historyCs_};
     for (ComPtr<ID3D11ComputeShader>* cs : shaders) cs->Reset();
-    warpPs_.Reset();
+    composePs_.Reset();
     constants_.Reset();
     for (Timer& t : timers_) t = Timer{};
     shadersReady_ = false;
@@ -58,8 +59,8 @@ bool FrameGenerator::CreateShaders() {
         {"LumaQuarterCS", &lumaQuarterCs_}, {"HalveCS", &halveCs_},
         {"HalfLumaCS", &halfLumaCs_},       {"SearchCS", &searchCs_},
         {"PropagateCS", &propagateCs_},     {"MedianCS", &medianCs_},
-        {"DenseCS", &denseCs_},             {"RefineCS", &refineCs_},
-        {"ErrorCS", &errorCs_},             {"SpreadMaxCS", &spreadMaxCs_},
+        {"CostCS", &costCs_},               {"MarkCS", &markCs_},
+        {"SpreadMaxCS", &spreadMaxCs_},
         {"SpreadBlurCS", &spreadBlurCs_},   {"ConfidenceCS", &confidenceCs_},
         {"HistoryCS", &historyCs_},
     };
@@ -70,7 +71,7 @@ bool FrameGenerator::CreateShaders() {
              SUCCEEDED(device_->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(),
                                                     nullptr, e.cs->ReleaseAndGetAddressOf()));
     }
-    ComPtr<ID3DBlob> warp = CompileEmbedded("frame_gen.hlsl", "WarpPS", "ps_5_0");
+    ComPtr<ID3DBlob> warp = CompileEmbedded("frame_gen.hlsl", "ComposePS", "ps_5_0");
     D3D11_BUFFER_DESC cb = {};
     cb.ByteWidth = (sizeof(Constants) + 15) & ~15u;
     cb.Usage = D3D11_USAGE_DYNAMIC;
@@ -78,7 +79,7 @@ bool FrameGenerator::CreateShaders() {
     cb.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     ok = ok && warp &&
          SUCCEEDED(device_->CreatePixelShader(warp->GetBufferPointer(), warp->GetBufferSize(),
-                                              nullptr, &warpPs_)) &&
+                                              nullptr, &composePs_)) &&
          SUCCEEDED(device_->CreateBuffer(&cb, nullptr, &constants_));
     if (!ok) {
         Log(L"Smooth mode could not set up its shaders; it stays off.");
@@ -129,7 +130,7 @@ bool FrameGenerator::MakeSurface(UINT width, UINT height, DXGI_FORMAT format, UI
 
 void FrameGenerator::ReleaseResources() {
     for (Level& l : levels_) l = Level{};
-    for (Surface* s : {&halfLuma_[0], &halfLuma_[1], &median_, &dense_, &fine_, &marks_[0],
+    for (Surface* s : {&halfLuma_[0], &halfLuma_[1], &median_, &costs_[0], &costs_[1], &costs_[2], &marks_[0],
                        &marks_[1], &confidence_, &history_, &prevRgb_, &mid_}) {
         *s = Surface{};
     }
@@ -160,8 +161,9 @@ bool FrameGenerator::EnsureResources(UINT width, UINT height) {
     ok = ok && MakeSurface(hw, hh, one, kReadWrite, halfLuma_[0]) &&
          MakeSurface(hw, hh, one, kReadWrite, halfLuma_[1]) &&
          MakeSurface(fine.field.width, fine.field.height, vec, kReadWrite, median_) &&
-         MakeSurface(fine.luma[0].width, fine.luma[0].height, vec, kReadWrite, dense_) &&
-         MakeSurface(hw, hh, vec, kReadWrite, fine_) &&
+         MakeSurface(hw, hh, vec, kReadWrite, costs_[0]) &&
+         MakeSurface(hw, hh, vec, kReadWrite, costs_[1]) &&
+         MakeSurface(hw, hh, vec, kReadWrite, costs_[2]) &&
          MakeSurface(fine.luma[0].width, fine.luma[0].height, one, kReadWrite, marks_[0]) &&
          MakeSurface(fine.luma[0].width, fine.luma[0].height, one, kReadWrite, marks_[1]) &&
          MakeSurface(1, 1, DXGI_FORMAT_R32_FLOAT, kReadWrite, confidence_) &&
@@ -200,10 +202,10 @@ void FrameGenerator::Dispatch(ID3D11ComputeShader* shader, UINT width, UINT heig
 }
 
 void FrameGenerator::UnbindCompute() {
-    ID3D11ShaderResourceView* noSrv[12] = {};
-    ID3D11UnorderedAccessView* noUav[5] = {};
-    context_->CSSetShaderResources(0, 12, noSrv);
-    context_->CSSetUnorderedAccessViews(0, 5, noUav, nullptr);
+    ID3D11ShaderResourceView* noSrv[15] = {};
+    ID3D11UnorderedAccessView* noUav[8] = {};
+    context_->CSSetShaderResources(0, 15, noSrv);
+    context_->CSSetUnorderedAccessViews(0, 8, noUav, nullptr);
     context_->CSSetShader(nullptr, nullptr, 0);
 }
 
@@ -299,49 +301,37 @@ void FrameGenerator::Search(int prevSlot, int curSlot) {
     UnbindCompute();
 }
 
-// One guess per pixel: at 1/4 size from the block guesses, then refined at
-// 1/2 size.
-void FrameGenerator::Dense(int prevSlot, int curSlot) {
-    const Level& fine = levels_[0];
+// Scores, at half size, how well each of the 9 nearby block guesses fits
+// around every pixel.
+void FrameGenerator::Score(int prevSlot, int curSlot) {
     Constants c = {};
-    Size(c.srcSize, fine.luma[0].width, fine.luma[0].height);
-    Size(c.gridSize, fine.field.width, fine.field.height);
+    Size(c.srcSize, costs_[0].width, costs_[0].height);
+    Size(c.gridSize, median_.width, median_.height);
     SetConstants(c);
-    ID3D11ShaderResourceView* srvs[4] = {fine.luma[prevSlot].srv.Get(), fine.luma[curSlot].srv.Get(),
-                                         median_.srv.Get(), fine.field.srv.Get()};
-    context_->CSSetShaderResources(2, 4, srvs);
-    ID3D11UnorderedAccessView* uav = dense_.uav.Get();
-    context_->CSSetUnorderedAccessViews(1, 1, &uav, nullptr);
-    Dispatch(denseCs_.Get(), dense_.width, dense_.height);
-    UnbindCompute();
-
-    Size(c.srcSize, fine_.width, fine_.height);
-    Size(c.gridSize, dense_.width, dense_.height);
-    SetConstants(c);
-    ID3D11ShaderResourceView* halves[2] = {halfLuma_[prevSlot].srv.Get(),
-                                           halfLuma_[curSlot].srv.Get()};
-    context_->CSSetShaderResources(2, 2, halves);
-    ID3D11ShaderResourceView* in = dense_.srv.Get();
-    context_->CSSetShaderResources(5, 1, &in);
-    uav = fine_.uav.Get();
-    context_->CSSetUnorderedAccessViews(1, 1, &uav, nullptr);
-    Dispatch(refineCs_.Get(), fine_.width, fine_.height);
+    ID3D11ShaderResourceView* lumas[2] = {halfLuma_[prevSlot].srv.Get(),
+                                          halfLuma_[curSlot].srv.Get()};
+    context_->CSSetShaderResources(2, 2, lumas);
+    ID3D11ShaderResourceView* field = median_.srv.Get();
+    context_->CSSetShaderResources(8, 1, &field);
+    ID3D11UnorderedAccessView* uavs[3] = {costs_[0].uav.Get(), costs_[1].uav.Get(),
+                                          costs_[2].uav.Get()};
+    context_->CSSetUnorderedAccessViews(5, 3, uavs, nullptr);
+    Dispatch(costCs_.Get(), costs_[0].width, costs_[0].height);
     UnbindCompute();
 }
 
-// Marks where the guess misses, grows and softens the marks, and measures
-// how much of the picture they cover.
-void FrameGenerator::Mark(ID3D11ShaderResourceView* curSrv) {
+// Marks where no guess fits, measures how much of the picture that is,
+// then grows and softens the marks.
+void FrameGenerator::Mark() {
     Constants c = {};
-    Size(c.srcSize, width_, height_);
+    Size(c.srcSize, costs_[0].width, costs_[0].height);
     Size(c.dstSize, marks_[0].width, marks_[0].height);
-    Size(c.gridSize, fine_.width, fine_.height);
     SetConstants(c);
-    ID3D11ShaderResourceView* rgbs[3] = {prevRgb_.srv.Get(), curSrv, fine_.srv.Get()};
-    context_->CSSetShaderResources(6, 3, rgbs);
+    ID3D11ShaderResourceView* best = costs_[2].srv.Get();
+    context_->CSSetShaderResources(14, 1, &best);
     ID3D11UnorderedAccessView* uav = marks_[0].uav.Get();
     context_->CSSetUnorderedAccessViews(2, 1, &uav, nullptr);
-    Dispatch(errorCs_.Get(), marks_[0].width, marks_[0].height);
+    Dispatch(markCs_.Get(), marks_[0].width, marks_[0].height);
     UnbindCompute();
 
     // The share marked, measured before the marks grow.
@@ -368,11 +358,13 @@ void FrameGenerator::Mark(ID3D11ShaderResourceView* curSrv) {
 }
 
 // Draws the in-between frame from the previous frame and this one.
-void FrameGenerator::Warp(ID3D11ShaderResourceView* curSrv) {
+void FrameGenerator::Compose(ID3D11ShaderResourceView* curSrv) {
     Constants c = {};
     Size(c.srcSize, width_, height_);
     Size(c.dstSize, marks_[0].width, marks_[0].height);
-    Size(c.gridSize, fine_.width, fine_.height);
+    Size(c.gridSize, median_.width, median_.height);
+    c.tau = kFitLevels;
+    c.style = fluid_ ? 1 : 0;
     SetConstants(c);
 
     D3D11_VIEWPORT vp = {};
@@ -388,17 +380,21 @@ void FrameGenerator::Warp(ID3D11ShaderResourceView* curSrv) {
     context_->IASetInputLayout(nullptr);
     context_->VSSetShader(fullscreenVs_, nullptr, 0);
     context_->GSSetShader(nullptr, nullptr, 0);
-    context_->PSSetShader(warpPs_.Get(), nullptr, 0);
+    context_->PSSetShader(composePs_.Get(), nullptr, 0);
     ID3D11Buffer* cb = constants_.Get();
     context_->PSSetConstantBuffers(0, 1, &cb);
     context_->PSSetSamplers(0, 1, &linearSampler_);
-    ID3D11ShaderResourceView* srvs[6] = {prevRgb_.srv.Get(),    curSrv,
-                                         fine_.srv.Get(),       marks_[0].srv.Get(),
-                                         confidence_.srv.Get(), history_.srv.Get()};
-    context_->PSSetShaderResources(6, 6, srvs);
+    // t6 prevRgb, t7 curRgb, t8 field, t9 marks, t10 confidence, t11 history,
+    // t12..t14 the fit scores.
+    ID3D11ShaderResourceView* srvs[9] = {prevRgb_.srv.Get(),   curSrv,
+                                         median_.srv.Get(),    marks_[0].srv.Get(),
+                                         confidence_.srv.Get(), history_.srv.Get(),
+                                         costs_[0].srv.Get(),  costs_[1].srv.Get(),
+                                         costs_[2].srv.Get()};
+    context_->PSSetShaderResources(6, 9, srvs);
     context_->Draw(3, 0);
-    ID3D11ShaderResourceView* none[6] = {};
-    context_->PSSetShaderResources(6, 6, none);
+    ID3D11ShaderResourceView* none[9] = {};
+    context_->PSSetShaderResources(6, 9, none);
     context_->OMSetRenderTargets(0, nullptr, nullptr);
 }
 
@@ -435,9 +431,9 @@ bool FrameGenerator::OnNewFrame(ID3D11Texture2D* rgb, ID3D11ShaderResourceView* 
     BuildPyramid(rgbSrv, curSlot);
     if (draw) {
         Search(prevSlot_, curSlot);
-        Dense(prevSlot_, curSlot);
-        Mark(rgbSrv);
-        Warp(rgbSrv);
+        Score(prevSlot_, curSlot);
+        Mark();
+        Compose(rgbSrv);
     }
     if (timer) {
         context_->End(timer->end.Get());
