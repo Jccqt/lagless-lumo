@@ -46,6 +46,7 @@ struct Options {
     UpscalerKind upscaler = UpscalerKind::Off;
     bool smooth = false;           // Smooth mode: in-between frames for 30 fps games
     bool smoothFluid = false;      // Smooth mode's look where motion can't be followed
+    bool smoothPrecise = true;     // Smooth mode also follows per-pixel motion where it checks out
     bool restore = false;          // Restore: undo the console's stretch of a 720p game
 
     // Saving

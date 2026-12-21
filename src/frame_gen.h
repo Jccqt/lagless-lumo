@@ -6,6 +6,8 @@
 #include <d3d11.h>
 #include <wrl/client.h>
 
+#include <vector>
+
 namespace lumo {
 
 class FrameGenerator {
@@ -33,11 +35,20 @@ public:
     // stay blended, smoother but they can show a see-through double).
     void SetFluid(bool fluid) { fluid_ = fluid; }
 
+    // Precise motion (shaders/motion.hlsl): also works out per-pixel motion,
+    // checked both ways, and follows it where the checks trust it.
+    void SetPrecise(bool precise) { precise_ = precise; }
+
     // GPU time of a recent in-between frame in milliseconds, or a negative
     // number while none is known. Never waits for the GPU.
     double RecentGpuMs();
 
     bool Failed() const { return failed_; }
+
+    // For the self-test: copies the last checked motion (1/4 size; per pixel
+    // the halfway motion x, y in full-size pixels and the trust). Waits for
+    // the GPU. False if there is none.
+    bool ReadCheckedMotion(std::vector<float>& rgba, UINT& width, UINT& height);
 
 private:
     // A texture with the views the passes need.
@@ -66,8 +77,18 @@ private:
         float halfStep;
         float tau;
         int style;
-        int pad[2];
+        int precise;
+        int pad;
     };
+    struct MotionConstants {
+        int levelSize[2];
+        int patchCount[2];
+        int coarseSize[2];
+        int coarsest;
+        int finalStep;
+    };
+    // Precise motion works on brightness copies from 1/4 down to 1/64 size.
+    static constexpr int kMotionLevels = 5;
 
     bool CreateShaders();
     bool MakeSurface(UINT width, UINT height, DXGI_FORMAT format, UINT bind, Surface& s);
@@ -80,6 +101,10 @@ private:
     void Search(int prevSlot, int curSlot);
     void Score(int prevSlot, int curSlot);
     void Mark();
+    void Motion(int prevSlot, int curSlot);
+    void SetMotionConstants(const MotionConstants& c);
+    void DispatchMotion(ID3D11ComputeShader* shader, UINT width, UINT height);
+    const Surface& MotionLuma(int level, int slot) const;
     void Compose(ID3D11ShaderResourceView* curSrv);
     void UpdateHistory(ID3D11ShaderResourceView* curSrv);
 
@@ -94,8 +119,10 @@ private:
     Microsoft::WRL::ComPtr<ID3D11ComputeShader> searchCs_, propagateCs_, medianCs_;
     Microsoft::WRL::ComPtr<ID3D11ComputeShader> costCs_, markCs_, spreadMaxCs_, spreadBlurCs_;
     Microsoft::WRL::ComPtr<ID3D11ComputeShader> confidenceCs_, historyCs_;
+    Microsoft::WRL::ComPtr<ID3D11ComputeShader> patchStartCs_, patchSpreadCs_, patchRefineCs_;
+    Microsoft::WRL::ComPtr<ID3D11ComputeShader> densifyCs_, checkCs_, trustCs_, motionCs_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> composePs_;
-    Microsoft::WRL::ComPtr<ID3D11Buffer> constants_;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> constants_, motionConstants_;
 
     UINT width_ = 0, height_ = 0;
     Level levels_[kLevels];
@@ -105,11 +132,18 @@ private:
     Surface marks_[2];      // where no guess fits (1/4 size), and a spare
     Surface confidence_;    // 1x1: share of the picture marked
     Surface history_;       // full size: real frames each pixel stayed still
+    // Precise motion.
+    Surface deepLuma_[2][2];               // brightness at 1/32 and 1/64 size, per slot
+    Surface patches_[kMotionLevels][3];    // per patch: two to swap, and where it started
+    Surface motion_[2][kMotionLevels];     // per direction and level: per-pixel motion
+    Surface check_, trust_, checked_;      // 1/4 size: checks, trust, final motion and trust
+    int motionLevels_ = 0;                 // how many levels this frame size allows
     Surface prevRgb_;
     Surface mid_;
     int prevSlot_ = 0;
     bool hasPrevious_ = false;
     bool fluid_ = false;
+    bool precise_ = true;
 
     // GPU timing: a few sets of queries in a ring, read back later.
     static constexpr int kTimers = 4;

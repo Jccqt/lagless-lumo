@@ -562,6 +562,7 @@ bool Renderer::PrepareSmooth(bool makeInBetween) {
     if (!rgbReady_) ConvertToRgb();
     if (!rgbReady_) return false;
     frameGen_.SetFluid(smoothFluid_.load());
+    frameGen_.SetPrecise(smoothPrecise_.load());
     return frameGen_.OnNewFrame(rgb_.Get(), rgbSrv_.Get(), format_.width, format_.height,
                                 makeInBetween);
 }
@@ -732,7 +733,7 @@ bool Renderer::Present(const OverlayState* overlay) {
         if (overlay->ShowsButton()) {
             const OverlayLayout layout =
                 LayoutOverlay(static_cast<float>(backWidth_), static_cast<float>(backHeight_),
-                              scale, 0, {}, 0.0f);
+                              scale, {}, {}, 0.0f);
             if (EnsureButtonTexture(scale, overlay->hoverButton)) {
                 DrawSettingsButton(layout, overlay->hoverButton);
             }
@@ -943,7 +944,7 @@ void Renderer::DrawOverlay(const OverlayState& overlay) {
     if (!EnsureOverlayResources(scale)) return;
     const OverlayLayout layout =
         LayoutOverlay(static_cast<float>(backWidth_), static_cast<float>(backHeight_), scale,
-                      overlay.tabs.size(), overlay.rows, overlay.scroll);
+                      overlay.tabs, overlay.rows, overlay.scroll);
 
     d2dContext_->BeginDraw();
     d2dContext_->SetTransform(D2D1::Matrix3x2F::Identity());

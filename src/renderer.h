@@ -57,6 +57,7 @@ public:
     void SetSmooth(bool on) { smooth_ = on; }
     // Smooth mode's look where motion can't be followed: fluid (blended) or clean.
     void SetSmoothFluid(bool fluid) { smoothFluid_ = fluid; }
+    void SetSmoothPrecise(bool precise) { smoothPrecise_ = precise; }
     // Restore: undoes the console's stretch of a lower-resolution game.
     void SetRestore(bool on) { restore_ = on; }
     bool RestoreOn() const { return restore_.load(); }
@@ -190,6 +191,7 @@ private:
     std::atomic<bool> smooth_{false};
     std::atomic<int> upscaler_{0};
     std::atomic<bool> smoothFluid_{false};
+    std::atomic<bool> smoothPrecise_{true};
     std::atomic<bool> restore_{false};
     std::atomic<int> stretchPeriod_{0};
     StretchTracker stretchTracker_;  // render thread only

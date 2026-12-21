@@ -57,6 +57,7 @@ void LoadSettings(Options& o) {
     ParseUpscaler(ReadString(L"Upscaler", L"off"), o.upscaler);
     o.smooth = ReadBool(L"SmoothMode", o.smooth);
     o.smoothFluid = ReadString(L"SmoothLook", L"clean") == L"fluid";
+    o.smoothPrecise = ReadString(L"SmoothMotion", L"precise") != L"blocks";
     o.restore = ReadBool(L"Restore", o.restore);
     o.muted = ReadBool(L"Muted", o.muted);
     o.preset = ReadString(L"Preset", L"");
@@ -124,6 +125,7 @@ void SaveSettings(const Options& o) {
     ok = write(L"Upscaler", UpscalerIniName(o.upscaler)) && ok;
     ok = write(L"SmoothMode", flag(o.smooth)) && ok;
     ok = write(L"SmoothLook", o.smoothFluid ? L"fluid" : L"clean") && ok;
+    ok = write(L"SmoothMotion", o.smoothPrecise ? L"precise" : L"blocks") && ok;
     ok = write(L"Restore", flag(o.restore)) && ok;
     ok = write(L"Preset", o.preset) && ok;
     ok = write(L"SaveFolder", o.saveFolder) && ok;

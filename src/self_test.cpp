@@ -5,6 +5,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdarg>
 #include <cstdint>
@@ -170,10 +171,12 @@ double MeanDiff(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, UI
 // The scene moves (dx, dy) pixels between two real frames; the in-between
 // frame should show it moved halfway.
 void TestSmoothMode(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11VertexShader* vs,
-                    ID3D11SamplerState* sampler, int dx, int dy, bool full) {
-    Note(L"Smooth mode, picture moving %d, %d pixels:", dx, dy);
+                    ID3D11SamplerState* sampler, int dx, int dy, bool full, bool precise = true) {
+    Note(L"Smooth mode%s, picture moving %d, %d pixels:", precise ? L"" : L" (block motion only)",
+         dx, dy);
     FrameGenerator gen;
     gen.Init(device, context, vs, sampler);
+    gen.SetPrecise(precise);
     const auto a = Scene(0, 0);
     const auto b = Scene(dx, dy);
     const auto expected = Scene(dx / 2, dy / 2);
@@ -218,6 +221,36 @@ void TestSmoothMode(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Ve
         }
     }
     Expect(hudExact, L"Smooth mode: a still HUD stays exactly as it was");
+
+    // Precise motion: inside the picture it should find the pan, and trust it.
+    std::vector<float> motion;
+    UINT mw = 0, mh = 0;
+    if (precise && gen.ReadCheckedMotion(motion, mw, mh)) {
+        double sx = 0.0, sy = 0.0, st = 0.0, worst = 0.0;
+        size_t n = 0;
+        const UINT m = margin / 4 + 2;
+        for (UINT y = m; y + m < mh; ++y) {
+            for (UINT x = m; x + m < mw; ++x) {
+                const float* v = &motion[(static_cast<size_t>(y) * mw + x) * 4];
+                sx += v[0];
+                sy += v[1];
+                st += v[2];
+                worst = std::max(worst, static_cast<double>(std::hypot(v[0] - dx, v[1] - dy) * v[2]));
+                ++n;
+            }
+        }
+        if (n) {
+            sx /= n;
+            sy /= n;
+            st /= n;
+        }
+        Note(L"Smooth mode: precise motion found %.2f, %.2f pixels on average (true: %d, %d), "
+             L"trusted %.0f%%; the worst trusted miss is %.2f pixels.", sx, sy, dx, dy, st * 100.0, worst);
+        Expect(n && std::abs(sx - dx) < 0.5 && std::abs(sy - dy) < 0.5 && st > 0.5,
+               L"Smooth mode: precise motion finds the pan and trusts it");
+    } else if (precise) {
+        Expect(false, L"Smooth mode: read the precise motion back");
+    }
     if (!full) {
         gen.Shutdown();
         return;
@@ -247,10 +280,12 @@ void TestSmoothMode(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Ve
 // pixel must match either the true halfway picture or the newer real one
 // (where Smooth mode wasn't sure and showed the real frame): no ghost, no
 // tearing, not dragged along with the background.
-void TestSmallObject(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11VertexShader* vs,
-                     ID3D11SamplerState* sampler, int moveX, int moveY, int pan, bool fluid) {
-    Note(L"Smooth mode (%s look), a small box moving %d, %d pixels while the picture pans %d:",
-         fluid ? L"fluid" : L"clean", moveX, moveY, pan);
+double TestSmallObject(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11VertexShader* vs,
+                       ID3D11SamplerState* sampler, int moveX, int moveY, int pan, bool fluid,
+                       bool precise) {
+    Note(L"Smooth mode (%s look%s), a small box moving %d, %d pixels while the picture pans %d:",
+         fluid ? L"fluid" : L"clean", precise ? L", precise motion" : L", block motion only", moveX,
+         moveY, pan);
     const int x0 = 300, y0 = 160;
     auto a = Scene(0, 0);
     auto b = Scene(pan, 0);
@@ -261,24 +296,25 @@ void TestSmallObject(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11V
     FrameGenerator gen;
     gen.Init(device, context, vs, sampler);
     gen.SetFluid(fluid);
+    gen.SetPrecise(precise);
     ComPtr<ID3D11Texture2D> texA, texB;
     ComPtr<ID3D11ShaderResourceView> srvA, srvB;
     if (!MakeRgb(device, a, kWidth, kHeight, texA, srvA) ||
         !MakeRgb(device, b, kWidth, kHeight, texB, srvB)) {
         Expect(false, L"Smooth mode: make test pictures");
-        return;
+        return 1e9;
     }
     gen.OnNewFrame(texA.Get(), srvA.Get(), kWidth, kHeight, false);
     if (!gen.OnNewFrame(texB.Get(), srvB.Get(), kWidth, kHeight, true)) {
         Expect(false, L"Smooth mode: an in-between frame is drawn");
-        return;
+        return 1e9;
     }
     ComPtr<ID3D11Resource> mid;
     gen.InBetweenSrv()->GetResource(&mid);
     const auto got = ReadBack(device, context, mid.Get(), kWidth, kHeight);
     if (got.empty()) {
         Expect(false, L"Smooth mode: read the in-between frame back");
-        return;
+        return 1e9;
     }
     std::vector<uint8_t> blend(a.size());
     for (size_t i = 0; i < a.size(); ++i) blend[i] = static_cast<uint8_t>((a[i] + b[i] + 1) / 2);
@@ -306,6 +342,7 @@ void TestSmallObject(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11V
          L"the newer picture (a plain mix: %.2f).", err, blendErr);
     Expect(err < 3.0 && err < blendErr * 0.35, L"Smooth mode: the small box doesn't ghost or tear");
     gen.Shutdown();
+    return err;
 }
 
 // Bilinear stretch of an RGBA picture, pixel centres lined up the usual way
@@ -569,9 +606,16 @@ int RunSelfTest() {
     TestSmoothMode(device.Get(), context.Get(), vs.Get(), sampler.Get(), -6, 10, false);
     TestSmoothMode(device.Get(), context.Get(), vs.Get(), sampler.Get(), 40, -16, false);
     TestSmoothMode(device.Get(), context.Get(), vs.Get(), sampler.Get(), 96, 24, false);
+    TestSmoothMode(device.Get(), context.Get(), vs.Get(), sampler.Get(), 40, -16, false, false);
     for (bool fluid : {false, true}) {
-        TestSmallObject(device.Get(), context.Get(), vs.Get(), sampler.Get(), 16, 0, 4, fluid);
-        TestSmallObject(device.Get(), context.Get(), vs.Get(), sampler.Get(), -12, 10, -6, fluid);
+        for (const auto& m : {std::array<int, 3>{16, 0, 4}, std::array<int, 3>{-12, 10, -6}}) {
+            const double blocks = TestSmallObject(device.Get(), context.Get(), vs.Get(),
+                                                  sampler.Get(), m[0], m[1], m[2], fluid, false);
+            const double precise = TestSmallObject(device.Get(), context.Get(), vs.Get(),
+                                                   sampler.Get(), m[0], m[1], m[2], fluid, true);
+            Expect(precise <= blocks + 0.25,
+                   L"Smooth mode: precise motion is no worse around the box than block motion");
+        }
     }
     TestRestore(device.Get(), context.Get(), vs.Get());
     TestFsr1(device.Get(), context.Get(), vs.Get(), sampler.Get());

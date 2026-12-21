@@ -1,5 +1,7 @@
 #include "frame_gen.h"
 
+#include <algorithm>
+#include <cstdint>
 #include <cstring>
 #include <initializer_list>
 
@@ -37,10 +39,12 @@ void FrameGenerator::Shutdown() {
     ComPtr<ID3D11ComputeShader>* shaders[] = {
         &lumaQuarterCs_, &halveCs_,     &halfLumaCs_,   &searchCs_,  &propagateCs_,
         &medianCs_,      &costCs_,      &markCs_,       &spreadMaxCs_, &spreadBlurCs_,
-        &confidenceCs_,  &historyCs_};
+        &confidenceCs_,  &historyCs_,   &patchStartCs_, &patchSpreadCs_, &patchRefineCs_,
+        &densifyCs_,     &checkCs_,     &trustCs_,      &motionCs_};
     for (ComPtr<ID3D11ComputeShader>* cs : shaders) cs->Reset();
     composePs_.Reset();
     constants_.Reset();
+    motionConstants_.Reset();
     for (Timer& t : timers_) t = Timer{};
     shadersReady_ = false;
     device_ = nullptr;
@@ -71,6 +75,18 @@ bool FrameGenerator::CreateShaders() {
              SUCCEEDED(device_->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(),
                                                     nullptr, e.cs->ReleaseAndGetAddressOf()));
     }
+    const Entry motionEntries[] = {
+        {"PatchStartCS", &patchStartCs_}, {"PatchSpreadCS", &patchSpreadCs_},
+        {"PatchRefineCS", &patchRefineCs_}, {"DensifyCS", &densifyCs_},
+        {"CheckCS", &checkCs_},           {"TrustCS", &trustCs_},
+        {"MotionCS", &motionCs_},
+    };
+    for (const Entry& e : motionEntries) {
+        ComPtr<ID3DBlob> code = CompileEmbedded("motion.hlsl", e.name, "cs_5_0");
+        ok = ok && code &&
+             SUCCEEDED(device_->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(),
+                                                    nullptr, e.cs->ReleaseAndGetAddressOf()));
+    }
     ComPtr<ID3DBlob> warp = CompileEmbedded("frame_gen.hlsl", "ComposePS", "ps_5_0");
     D3D11_BUFFER_DESC cb = {};
     cb.ByteWidth = (sizeof(Constants) + 15) & ~15u;
@@ -81,6 +97,8 @@ bool FrameGenerator::CreateShaders() {
          SUCCEEDED(device_->CreatePixelShader(warp->GetBufferPointer(), warp->GetBufferSize(),
                                               nullptr, &composePs_)) &&
          SUCCEEDED(device_->CreateBuffer(&cb, nullptr, &constants_));
+    cb.ByteWidth = (sizeof(MotionConstants) + 15) & ~15u;
+    ok = ok && SUCCEEDED(device_->CreateBuffer(&cb, nullptr, &motionConstants_));
     if (!ok) {
         Log(L"Smooth mode could not set up its shaders; it stays off.");
         failed_ = true;
@@ -131,9 +149,14 @@ bool FrameGenerator::MakeSurface(UINT width, UINT height, DXGI_FORMAT format, UI
 void FrameGenerator::ReleaseResources() {
     for (Level& l : levels_) l = Level{};
     for (Surface* s : {&halfLuma_[0], &halfLuma_[1], &median_, &costs_[0], &costs_[1], &costs_[2], &marks_[0],
-                       &marks_[1], &confidence_, &history_, &prevRgb_, &mid_}) {
+                       &marks_[1], &confidence_, &history_, &prevRgb_, &mid_, &check_, &trust_,
+                       &checked_}) {
         *s = Surface{};
     }
+    for (auto& level : deepLuma_) for (Surface& s : level) s = Surface{};
+    for (auto& level : patches_) for (Surface& s : level) s = Surface{};
+    for (auto& dir : motion_) for (Surface& s : dir) s = Surface{};
+    motionLevels_ = 0;
     width_ = height_ = 0;
     hasPrevious_ = false;
 }
@@ -172,6 +195,36 @@ bool FrameGenerator::EnsureResources(UINT width, UINT height) {
                      prevRgb_) &&
          MakeSurface(width, height, DXGI_FORMAT_R8G8B8A8_UNORM,
                      D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, mid_);
+
+    // Precise motion: 1/4 to 1/16 size share the block search's brightness
+    // copies; 1/32 and 1/64 are its own. It goes as coarse as a size whose
+    // shorter side still holds two patches.
+    const DXGI_FORMAT patchFormat = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    const DXGI_FORMAT motionFormat = DXGI_FORMAT_R32G32_FLOAT;
+    w = levels_[kLevels - 1].luma[0].width;
+    h = levels_[kLevels - 1].luma[0].height;
+    for (int i = 0; i < 2 && ok; ++i) {
+        w = DivUp(w, 2);
+        h = DivUp(h, 2);
+        ok = MakeSurface(w, h, one, kReadWrite, deepLuma_[i][0]) &&
+             MakeSurface(w, h, one, kReadWrite, deepLuma_[i][1]);
+    }
+    motionLevels_ = 0;
+    for (int l = 0; l < kMotionLevels && ok; ++l) {
+        const Surface& luma = MotionLuma(l, 0);
+        if (std::min(luma.width, luma.height) < 16) break;
+        const UINT px = DivUp(luma.width - 8, 4) + 1, py = DivUp(luma.height - 8, 4) + 1;
+        ok = MakeSurface(px, py, patchFormat, kReadWrite, patches_[l][0]) &&
+             MakeSurface(px, py, patchFormat, kReadWrite, patches_[l][1]) &&
+             MakeSurface(px, py, patchFormat, kReadWrite, patches_[l][2]) &&
+             MakeSurface(luma.width, luma.height, motionFormat, kReadWrite, motion_[0][l]) &&
+             MakeSurface(luma.width, luma.height, motionFormat, kReadWrite, motion_[1][l]);
+        if (ok) motionLevels_ = l + 1;
+    }
+    const UINT qw = fine.luma[0].width, qh = fine.luma[0].height;
+    ok = ok && motionLevels_ > 0 && MakeSurface(qw, qh, patchFormat, kReadWrite, check_) &&
+         MakeSurface(qw, qh, DXGI_FORMAT_R32_FLOAT, kReadWrite, trust_) &&
+         MakeSurface(qw, qh, patchFormat, kReadWrite, checked_);
     if (!ok) {
         Log(L"Smooth mode could not make its textures for %ux%u.", width, height);
         ReleaseResources();
@@ -240,6 +293,22 @@ void FrameGenerator::BuildPyramid(ID3D11ShaderResourceView* rgbSrv, int slot) {
     for (int i = 1; i < kLevels; ++i) {
         const Surface& src = levels_[i - 1].luma[slot];
         const Surface& dst = levels_[i].luma[slot];
+        Size(c.srcSize, src.width, src.height);
+        Size(c.dstSize, dst.width, dst.height);
+        SetConstants(c);
+        ID3D11ShaderResourceView* srv = src.srv.Get();
+        context_->CSSetShaderResources(1, 1, &srv);
+        uav = dst.uav.Get();
+        context_->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+        Dispatch(halveCs_.Get(), dst.width, dst.height);
+        UnbindCompute();
+    }
+
+    // 1/32 and 1/64 size, for precise motion (kept up to date even while it
+    // is off, so turning it on needs no warm-up).
+    for (int i = 0; i < 2; ++i) {
+        const Surface& src = i == 0 ? levels_[kLevels - 1].luma[slot] : deepLuma_[0][slot];
+        const Surface& dst = deepLuma_[i][slot];
         Size(c.srcSize, src.width, src.height);
         Size(c.dstSize, dst.width, dst.height);
         SetConstants(c);
@@ -357,6 +426,111 @@ void FrameGenerator::Mark() {
     }
 }
 
+const FrameGenerator::Surface& FrameGenerator::MotionLuma(int level, int slot) const {
+    return level < kLevels ? levels_[level].luma[slot] : deepLuma_[level - kLevels][slot];
+}
+
+void FrameGenerator::SetMotionConstants(const MotionConstants& c) {
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    if (SUCCEEDED(context_->Map(motionConstants_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        std::memcpy(mapped.pData, &c, sizeof(c));
+        context_->Unmap(motionConstants_.Get(), 0);
+    }
+}
+
+void FrameGenerator::DispatchMotion(ID3D11ComputeShader* shader, UINT width, UINT height) {
+    context_->CSSetShader(shader, nullptr, 0);
+    ID3D11Buffer* cb = motionConstants_.Get();
+    context_->CSSetConstantBuffers(0, 1, &cb);
+    context_->CSSetSamplers(0, 1, &linearSampler_);
+    context_->Dispatch(DivUp(width, 8), DivUp(height, 8), 1);
+}
+
+// Precise motion (see shaders/motion.hlsl): per-pixel motion both ways,
+// coarsest size first, then the checks and the trust at 1/4 size.
+void FrameGenerator::Motion(int prevSlot, int curSlot) {
+    for (int dir = 0; dir < 2; ++dir) {
+        const int fromSlot = dir == 0 ? prevSlot : curSlot;
+        const int toSlot = dir == 0 ? curSlot : prevSlot;
+        for (int l = motionLevels_ - 1; l >= 0; --l) {
+            const Surface& from = MotionLuma(l, fromSlot);
+            const Surface& to = MotionLuma(l, toSlot);
+            const bool coarsest = l == motionLevels_ - 1;
+            Surface* const p = patches_[l];
+            MotionConstants c = {};
+            Size(c.levelSize, from.width, from.height);
+            Size(c.patchCount, p[0].width, p[0].height);
+            if (!coarsest) Size(c.coarseSize, motion_[dir][l + 1].width, motion_[dir][l + 1].height);
+            c.coarsest = coarsest ? 1 : 0;
+            SetMotionConstants(c);
+            ID3D11ShaderResourceView* lumas[2] = {from.srv.Get(), to.srv.Get()};
+
+            context_->CSSetShaderResources(0, 2, lumas);
+            ID3D11ShaderResourceView* coarse = coarsest ? nullptr : motion_[dir][l + 1].srv.Get();
+            context_->CSSetShaderResources(4, 1, &coarse);
+            ID3D11UnorderedAccessView* starts[2] = {p[0].uav.Get(), p[2].uav.Get()};
+            context_->CSSetUnorderedAccessViews(0, 2, starts, nullptr);
+            DispatchMotion(patchStartCs_.Get(), p[0].width, p[0].height);
+            UnbindCompute();
+
+            // Two rounds of: two neighbour passes, then Gauss-Newton steps.
+            int in = 0;
+            for (int round = 0; round < 2; ++round) {
+                for (int pass = 0; pass < 3; ++pass) {
+                    const bool refine = pass == 2;
+                    c.finalStep = refine && round == 1 ? 1 : 0;
+                    SetMotionConstants(c);
+                    context_->CSSetShaderResources(0, 2, lumas);
+                    ID3D11ShaderResourceView* srvs[2] = {p[in].srv.Get(), p[2].srv.Get()};
+                    context_->CSSetShaderResources(2, 2, srvs);
+                    ID3D11UnorderedAccessView* out = p[1 - in].uav.Get();
+                    context_->CSSetUnorderedAccessViews(0, 1, &out, nullptr);
+                    DispatchMotion(refine ? patchRefineCs_.Get() : patchSpreadCs_.Get(), p[0].width,
+                                   p[0].height);
+                    UnbindCompute();
+                    in = 1 - in;
+                }
+            }
+
+            context_->CSSetShaderResources(0, 2, lumas);
+            ID3D11ShaderResourceView* result = p[in].srv.Get();
+            context_->CSSetShaderResources(2, 1, &result);
+            ID3D11UnorderedAccessView* out = motion_[dir][l].uav.Get();
+            context_->CSSetUnorderedAccessViews(2, 1, &out, nullptr);
+            DispatchMotion(densifyCs_.Get(), from.width, from.height);
+            UnbindCompute();
+        }
+    }
+
+    const Surface& older = MotionLuma(0, prevSlot);
+    const Surface& newer = MotionLuma(0, curSlot);
+    MotionConstants c = {};
+    Size(c.levelSize, older.width, older.height);
+    SetMotionConstants(c);
+    ID3D11ShaderResourceView* lumas[2] = {older.srv.Get(), newer.srv.Get()};
+    context_->CSSetShaderResources(0, 2, lumas);
+    ID3D11ShaderResourceView* both[2] = {motion_[0][0].srv.Get(), motion_[1][0].srv.Get()};
+    context_->CSSetShaderResources(5, 2, both);
+    ID3D11UnorderedAccessView* uav = check_.uav.Get();
+    context_->CSSetUnorderedAccessViews(3, 1, &uav, nullptr);
+    DispatchMotion(checkCs_.Get(), older.width, older.height);
+    UnbindCompute();
+
+    ID3D11ShaderResourceView* check = check_.srv.Get();
+    context_->CSSetShaderResources(7, 1, &check);
+    uav = trust_.uav.Get();
+    context_->CSSetUnorderedAccessViews(4, 1, &uav, nullptr);
+    DispatchMotion(trustCs_.Get(), older.width, older.height);
+    UnbindCompute();
+
+    ID3D11ShaderResourceView* srvs[2] = {check_.srv.Get(), trust_.srv.Get()};
+    context_->CSSetShaderResources(7, 2, srvs);
+    uav = checked_.uav.Get();
+    context_->CSSetUnorderedAccessViews(5, 1, &uav, nullptr);
+    DispatchMotion(motionCs_.Get(), older.width, older.height);
+    UnbindCompute();
+}
+
 // Draws the in-between frame from the previous frame and this one.
 void FrameGenerator::Compose(ID3D11ShaderResourceView* curSrv) {
     Constants c = {};
@@ -365,6 +539,7 @@ void FrameGenerator::Compose(ID3D11ShaderResourceView* curSrv) {
     Size(c.gridSize, median_.width, median_.height);
     c.tau = kFitLevels;
     c.style = fluid_ ? 1 : 0;
+    c.precise = precise_ ? 1 : 0;
     SetConstants(c);
 
     D3D11_VIEWPORT vp = {};
@@ -385,16 +560,16 @@ void FrameGenerator::Compose(ID3D11ShaderResourceView* curSrv) {
     context_->PSSetConstantBuffers(0, 1, &cb);
     context_->PSSetSamplers(0, 1, &linearSampler_);
     // t6 prevRgb, t7 curRgb, t8 field, t9 marks, t10 confidence, t11 history,
-    // t12..t14 the fit scores.
-    ID3D11ShaderResourceView* srvs[9] = {prevRgb_.srv.Get(),   curSrv,
-                                         median_.srv.Get(),    marks_[0].srv.Get(),
-                                         confidence_.srv.Get(), history_.srv.Get(),
-                                         costs_[0].srv.Get(),  costs_[1].srv.Get(),
-                                         costs_[2].srv.Get()};
-    context_->PSSetShaderResources(6, 9, srvs);
+    // t12..t14 the fit scores, t15 the checked motion.
+    ID3D11ShaderResourceView* srvs[10] = {prevRgb_.srv.Get(),   curSrv,
+                                          median_.srv.Get(),    marks_[0].srv.Get(),
+                                          confidence_.srv.Get(), history_.srv.Get(),
+                                          costs_[0].srv.Get(),  costs_[1].srv.Get(),
+                                          costs_[2].srv.Get(),  checked_.srv.Get()};
+    context_->PSSetShaderResources(6, 10, srvs);
     context_->Draw(3, 0);
-    ID3D11ShaderResourceView* none[9] = {};
-    context_->PSSetShaderResources(6, 9, none);
+    ID3D11ShaderResourceView* none[10] = {};
+    context_->PSSetShaderResources(6, 10, none);
     context_->OMSetRenderTargets(0, nullptr, nullptr);
 }
 
@@ -433,6 +608,7 @@ bool FrameGenerator::OnNewFrame(ID3D11Texture2D* rgb, ID3D11ShaderResourceView* 
         Search(prevSlot_, curSlot);
         Score(prevSlot_, curSlot);
         Mark();
+        if (precise_) Motion(prevSlot_, curSlot);
         Compose(rgbSrv);
     }
     if (timer) {
@@ -449,6 +625,30 @@ bool FrameGenerator::OnNewFrame(ID3D11Texture2D* rgb, ID3D11ShaderResourceView* 
     prevSlot_ = curSlot;
     hasPrevious_ = true;
     return draw;
+}
+
+bool FrameGenerator::ReadCheckedMotion(std::vector<float>& rgba, UINT& width, UINT& height) {
+    if (!checked_.tex) return false;
+    D3D11_TEXTURE2D_DESC d = {};
+    checked_.tex->GetDesc(&d);
+    d.Usage = D3D11_USAGE_STAGING;
+    d.BindFlags = 0;
+    d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> staging;
+    if (FAILED(device_->CreateTexture2D(&d, nullptr, &staging))) return false;
+    context_->CopyResource(staging.Get(), checked_.tex.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    if (FAILED(context_->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
+    width = d.Width;
+    height = d.Height;
+    rgba.resize(static_cast<size_t>(width) * height * 4);
+    for (UINT y = 0; y < height; ++y) {
+        std::memcpy(&rgba[static_cast<size_t>(y) * width * 4],
+                    static_cast<const uint8_t*>(mapped.pData) + static_cast<size_t>(y) * mapped.RowPitch,
+                    static_cast<size_t>(width) * 4 * sizeof(float));
+    }
+    context_->Unmap(staging.Get(), 0);
+    return true;
 }
 
 double FrameGenerator::RecentGpuMs() {

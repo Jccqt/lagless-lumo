@@ -26,6 +26,7 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 set(LUMO_EMBEDDED_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/frame_gen.hlsl
     ${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/fsr1.hlsl
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/motion.hlsl
     ${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/restore.hlsl
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fsr1/ffx_a.h
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fsr1/ffx_fsr1.h

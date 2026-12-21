@@ -13,7 +13,9 @@
 //    guesses fits (something appeared, vanished or changed shape), grows
 //    the marks and softens their edges. ConfidenceCS measures how much of
 //    the picture is marked.
-// 5. ComposePS: every pixel blends what the 9 nearby guesses show, each
+// 5. motion.hlsl (when "precise motion" is on): per-pixel motion, checked
+//    both ways, and how far it can be trusted.
+// 6. ComposePS: every pixel blends what the 9 nearby guesses show, each
 //    weighted by how near its block is and how well it fits. Neighbouring
 //    pixels share their guesses, so edges bend smoothly instead of breaking
 //    into pieces. In the "clean" look, marked areas show the newer real
@@ -36,7 +38,8 @@ cbuffer FrameGenConstants : register(b0) {
     float halfStep;   // 1: also try half-pixel steps around the best match
     float tau;        // ComposePS: how quickly a poor fit loses weight, in levels
     int style;        // ComposePS: 0 clean (marked areas show the newer frame), 1 fluid
-    int2 pad;
+    int precise;      // ComposePS: 1 to use motion.hlsl's checked motion where it is trusted
+    int pad;
 };
 
 SamplerState linearSampler : register(s0);
@@ -56,6 +59,7 @@ Texture2D<float> histIn : register(t11);
 Texture2D<float4> costIn0 : register(t12);
 Texture2D<float4> costIn1 : register(t13);
 Texture2D<float4> costIn2 : register(t14);
+Texture2D<float4> preciseIn : register(t15);  // 1/4 size: halfway motion xy, trust z (motion.hlsl)
 
 RWTexture2D<float> lumaOut : register(u0);
 RWTexture2D<float4> fieldOut : register(u1);
@@ -382,6 +386,22 @@ void HistoryCS(uint3 id : SV_DispatchThreadID) {
     histRW[p] = d < kHistoryStill ? min(histRW[p] + 1.0, 255.0) : 0.0;
 }
 
+// Bilinear read of the 1/4-size checked motion (pos in its pixels, centres
+// at i + 0.5), with Load so it works whatever filtering the card offers.
+float4 PreciseAt(float2 pos) {
+    uint w, h;
+    preciseIn.GetDimensions(w, h);
+    const int2 hi = int2(w, h) - 1;
+    const float2 q = pos - 0.5;
+    const int2 i = int2(floor(q));
+    const float2 f = q - float2(i);
+    const float4 a = preciseIn.Load(int3(clamp(i, int2(0, 0), hi), 0));
+    const float4 b = preciseIn.Load(int3(clamp(i + int2(1, 0), int2(0, 0), hi), 0));
+    const float4 c = preciseIn.Load(int3(clamp(i + int2(0, 1), int2(0, 0), hi), 0));
+    const float4 d = preciseIn.Load(int3(clamp(i + int2(1, 1), int2(0, 0), hi), 0));
+    return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+}
+
 struct VsOut {
     float4 pos : SV_Position;
     float2 uv : TEXCOORD0;
@@ -432,6 +452,16 @@ float4 ComposePS(VsOut i) : SV_Target {
         // Clean look: where no guess fits, show the newer real frame.
         const float u = uncIn.Load(int3(min(ip / 4, dstSize - 1), 0));
         color = lerp(color, b0, u);
+    }
+    if (precise != 0) {
+        // Where the per-pixel motion passed its checks, follow it instead,
+        // as far as it is trusted.
+        const float4 m = PreciseAt(p * 0.25);
+        if (m.z > 0.001) {
+            const float3 a = prevRgb.SampleLevel(linearSampler, (p - 0.5 * m.xy) * inv, 0).rgb;
+            const float3 b = curRgb.SampleLevel(linearSampler, (p + 0.5 * m.xy) * inv, 0).rgb;
+            color = lerp(color, 0.5 * (a + b), m.z);
+        }
     }
     return float4(color, 1.0);
 }
