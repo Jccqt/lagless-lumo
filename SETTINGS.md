@@ -50,7 +50,9 @@ twice.
 | [Vsync](#vsync) | Off | V | Display | `Vsync` |
 | [Present just before refresh](#present-just-before-refresh) | Off | | Display | `PresentJustInTime` |
 | [Upscaling](#upscaling) | Off | | Display | `Upscaler` |
+| [Restore](#restore) | Off | | Display | `Restore` |
 | [Smooth mode](#smooth-mode) | Off | | Display | `SmoothMode` |
+| [Smooth mode: fluid look](#smooth-mode-fluid-look) | Off (clean) | | Display | `SmoothLook` |
 | [Fullscreen](#fullscreen) | Off | F | Display | (not saved) |
 | [Start in fullscreen](#start-in-fullscreen) | Off | | Display | `StartFullscreen` |
 | [Stats in the title bar](#stats-in-the-title-bar) | On | I | Display | `ShowStats` |
@@ -249,6 +251,25 @@ instead of letting them go soft, then sharpens a little.
 - **Settings file:** `Upscaler=fsr1` (or `off`, `fsr1-sharp`).
 - **Command line:** `--upscaler fsr1`.
 
+### Restore
+
+**What it does:** makes 720p games look sharper on a 1080p picture. Many Switch games draw at 720p
+and the console stretches the picture to 1080p before sending it, which blurs every edge. Restore
+is a small neural network made for exactly that stretch: it was trained on Switch footage to undo
+it, and it works out where the console's stretch pattern lines up in your picture.
+
+- **Default:** off.
+- **It can't add detail the game never drew.** It makes outlines, text and edges crisper, closer to
+  what the game drew at 720p, not like a real 1080p game.
+- **Other games:** the log says what it found every 10 seconds. A game that draws at 1080p, or at
+  another size, gets a general version that sharpens more gently.
+- **Effect on delay:** none for frames waiting; it's GPU work on each new frame, and the log shows
+  how long it takes on your card.
+- **Works with:** Smooth mode (the in-between frames are made from the restored pictures) and FSR 1
+  (when the window is bigger than the video).
+- **Settings file:** `Restore=1`.
+- **Command line:** `--restore`.
+
 ### Smooth mode
 
 **What it does:** makes 30 fps games look like 60 fps. Many Switch games run at 30 fps, and the
@@ -265,10 +286,14 @@ between two real pictures, and shows a made-up picture halfway between them in t
   rhythm, one odd frame doesn't switch it off; two within eight frames do. The title bar shows what
   it's doing, for example `smooth: game 30 fps, +30 made/s, real frames +16.8 ms`, and the log
   shows every 10 seconds how many repeats it found and how much of the time it was working.
-- **Where it can't tell how something moved,** it shows that area from the newer real picture
-  instead of guessing, so nothing tears or ghosts; that area just moves at 30 fps. If most of the
-  picture can't be followed (a fast turn, a cut), the whole in-between picture is the newer real
-  one. Still pixels and a still HUD come straight from the real picture.
+- **How it guesses motion:** for every pixel it blends what the nearest block guesses show,
+  weighting each by how near it is and how well it fits, so edges bend smoothly instead of
+  breaking into pieces.
+- **Where it can't tell how something moved,** the [look](#smooth-mode-fluid-look) decides: the
+  clean look (the default) shows that area from the newer real picture, so nothing ghosts and that
+  area just moves at 30 fps. If most of the picture can't be followed (a fast turn, a cut), the
+  whole in-between picture is the newer real one. Still pixels and a still HUD come straight from
+  the real picture.
 - **What it can't fix:** it only has the finished picture, with no help from the game, so a
   character uncovering the background, fast spins and see-through effects can still look a little
   off for one frame. Feet, shadows and particles are the usual places.
@@ -278,6 +303,19 @@ between two real pictures, and shows a made-up picture halfway between them in t
   themselves and the log says why.
 - **Settings file:** `SmoothMode=1`.
 - **Command line:** `--smooth`.
+
+### Smooth mode: fluid look
+
+**What it does:** changes how Smooth mode shows what it can't follow. Off (the clean look): those
+areas show the newer real picture, so they never show a see-through double, but a fast character
+can move at 30 fps for a moment. On (the fluid look): those areas stay blended, which keeps motion
+smoother but can show a faint double image around fast characters, like other frame generation
+tools do.
+
+- **Default:** off (clean).
+- **Change it when:** you'd rather have smoother motion and don't mind some ghosting.
+- **Settings file:** `SmoothLook=fluid` (or `clean`).
+- **Command line:** `--smooth-look fluid`.
 
 ### Fullscreen
 

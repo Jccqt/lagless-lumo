@@ -22,8 +22,9 @@ playing, not streaming.**
 - **Takes screenshots** as PNG files, with one key.
 - **Remembers your settings**, so it opens the way you left it.
 - **Game presets** for Nintendo Switch games, so you don't have to know what vsync is.
-- **Optional extras, off by default:** FSR 1 upscaling for big screens, and Smooth mode, which
-  shows 30 fps games at 60 for about 17 ms more delay. See [SETTINGS.md](SETTINGS.md).
+- **Optional extras, off by default:** Restore, which sharpens 720p games the Switch stretches to
+  1080p; FSR 1 upscaling for big screens; and Smooth mode, which shows 30 fps games at 60 for about
+  17 ms more delay. See [SETTINGS.md](SETTINGS.md).
 - **Comes back by itself** if the signal drops, for example when you undock the Switch.
 - **One small exe.** No installer, no account, no internet.
 
@@ -234,4 +235,5 @@ Claude Duet, Anthropic's assistant app.
 ## License
 
 [MIT](LICENSE). The FSR 1 upscaler is AMD's code, also under the MIT license; see
-[third_party/fsr1](third_party/fsr1).
+[third_party/fsr1](third_party/fsr1). Restore's network was trained for this app (see
+[tools/restore](tools/restore)); its design follows Anime4K's small CNN shaders (MIT, bloc97).

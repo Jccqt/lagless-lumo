@@ -221,6 +221,91 @@ void TestReleaseAndReset() {
 
 }  // namespace
 
+// A picture with detail at every scale: smooth blobs (13-pixel cells, so no
+// pattern repeats every 2 to 6 pixels) plus fine noise, w x h.
+std::vector<uint8_t> Detailed(uint32_t w, uint32_t h) {
+    std::vector<uint8_t> p(static_cast<size_t>(w) * h);
+    unsigned seed = 7;
+    const uint32_t cw = w / 13 + 2, ch = h / 13 + 2;
+    std::vector<double> coarse(static_cast<size_t>(cw) * ch);
+    for (double& c : coarse) {
+        seed = seed * 1103515245u + 12345u;
+        c = static_cast<double>((seed >> 16) % 160);
+    }
+    for (uint32_t y = 0; y < h; ++y) {
+        for (uint32_t x = 0; x < w; ++x) {
+            seed = seed * 1103515245u + 12345u;
+            const int fine = static_cast<int>((seed >> 16) % 61) - 30;
+            const uint32_t cx = x / 13, cy = y / 13;
+            const double tx = (x % 13) / 13.0, ty = (y % 13) / 13.0;
+            const double c = (coarse[cy * cw + cx] * (1 - tx) + coarse[cy * cw + cx + 1] * tx) * (1 - ty) +
+                             (coarse[(cy + 1) * cw + cx] * (1 - tx) + coarse[(cy + 1) * cw + cx + 1] * tx) * ty;
+            const int v = 40 + static_cast<int>(c) + fine;
+            p[static_cast<size_t>(y) * w + x] = static_cast<uint8_t>(v < 0 ? 0 : v > 255 ? 255 : v);
+        }
+    }
+    return p;
+}
+
+// Stretches src (sw x sh) to dw x dh with bilinear filtering, pixel centres
+// lined up the usual way; shift moves the output by whole pixels.
+std::vector<uint8_t> Stretch(const std::vector<uint8_t>& src, int sw, int sh, int dw, int dh,
+                             int shift = 0) {
+    std::vector<uint8_t> out(static_cast<size_t>(dw) * dh);
+    for (int y = 0; y < dh; ++y) {
+        for (int x = 0; x < dw; ++x) {
+            const double fx = (x + shift + 0.5) * sw / dw - 0.5, fy = (y + shift + 0.5) * sh / dh - 0.5;
+            const int x0 = static_cast<int>(std::floor(fx)), y0 = static_cast<int>(std::floor(fy));
+            const double tx = fx - x0, ty = fy - y0;
+            auto at = [&](int xx, int yy) {
+                xx = xx < 0 ? 0 : xx >= sw ? sw - 1 : xx;
+                yy = yy < 0 ? 0 : yy >= sh ? sh - 1 : yy;
+                return static_cast<double>(src[static_cast<size_t>(yy) * sw + xx]);
+            };
+            const double v = (at(x0, y0) * (1 - tx) + at(x0 + 1, y0) * tx) * (1 - ty) +
+                             (at(x0, y0 + 1) * (1 - tx) + at(x0 + 1, y0 + 1) * tx) * ty;
+            out[static_cast<size_t>(y) * dw + x] = static_cast<uint8_t>(v + 0.5);
+        }
+    }
+    return out;
+}
+
+void TestStretchDetection() {
+    const auto native = Detailed(1920, 1080);
+    CHECK(DetectStretch(native.data(), 1920, 1920, 1080, 1).period == 0);
+
+    const auto from720 = Stretch(Detailed(1280, 720), 1280, 720, 1920, 1080);
+    const StretchInfo s = DetectStretch(from720.data(), 1920, 1920, 1080, 1);
+    CHECK(s.period == 3 && s.offsetX == 0 && s.offsetY == 0);
+
+    // The same stretch one pixel further along: the groups start elsewhere.
+    const auto shifted = Stretch(Detailed(1280, 720), 1280, 720, 1920, 1080, 1);
+    const StretchInfo t = DetectStretch(shifted.data(), 1920, 1920, 1080, 1);
+    CHECK(t.period == 3 && t.offsetX == 2 && t.offsetY == 2);
+
+    const auto from810 = Stretch(Detailed(1440, 810), 1440, 810, 1920, 1080);
+    CHECK(DetectStretch(from810.data(), 1920, 1920, 1080, 1).period == 4);
+
+    // A black screen says nothing.
+    const std::vector<uint8_t> black(1920 * 1080, 16);
+    CHECK(DetectStretch(black.data(), 1920, 1920, 1080, 1).period == 0);
+}
+
+void TestStretchTrackerNeedsAMajority() {
+    StretchTracker tracker;
+    StretchInfo s720;
+    s720.period = 3;
+    StretchInfo none;
+    bool changed = false;
+    for (int i = 0; i < StretchTracker::kWindow - 1; ++i) changed = tracker.Add(s720) || changed;
+    CHECK(!changed && tracker.Current().period == 0);  // not enough frames yet
+    CHECK(tracker.Add(s720) && tracker.Current().period == 3);
+    // A couple of odd frames (a dark scene) don't change it.
+    CHECK(!tracker.Add(none) && !tracker.Add(none) && tracker.Current().period == 3);
+    for (int i = 0; i < StretchTracker::kWindow; ++i) tracker.Add(none);
+    CHECK(tracker.Current().period == 0);
+}
+
 int main() {
     TestGridSize();
     TestYuy2SamplesBrightness();
@@ -236,6 +321,8 @@ int main() {
     TestSceneCutShowsAtOnce();
     TestStallShowsAtOnce();
     TestReleaseAndReset();
+    TestStretchDetection();
+    TestStretchTrackerNeedsAMajority();
     if (failures) {
         std::printf("%d check(s) failed.\n", failures);
         return EXIT_FAILURE;

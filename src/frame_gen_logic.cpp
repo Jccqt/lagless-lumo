@@ -1,5 +1,6 @@
 #include "frame_gen_logic.h"
 
+#include <algorithm>
 #include <cstdlib>
 
 namespace lumo {
@@ -50,6 +51,114 @@ LumaDiff CompareLuma(const LumaGrid& a, const LumaGrid& b) {
     d.changedFraction = static_cast<double>(changed) / static_cast<double>(n);
     d.maxDiff = maxDiff;
     return d;
+}
+
+StretchInfo DetectStretch(const uint8_t* plane, std::ptrdiff_t pitch, uint32_t width,
+                          uint32_t height, uint32_t bytesPerPixel) {
+    StretchInfo info;
+    if (!plane || width < 64 || height < 64) return info;
+    // Sum of |second difference| by position in each group of P, along rows
+    // (x) and along columns (y), for P = 2..6. Positions are counted for the
+    // middle pixel of each difference.
+    double sumX[7][6] = {}, sumY[7][6] = {};
+    double countX[7][6] = {}, countY[7][6] = {};
+    auto at = [&](uint32_t x, uint32_t y) -> int {
+        return plane[static_cast<std::ptrdiff_t>(y) * pitch + static_cast<std::ptrdiff_t>(x) * bytesPerPixel];
+    };
+    for (uint32_t y = 8; y + 8 < height; y += 16) {
+        for (uint32_t x = 1; x + 1 < width; ++x) {
+            const int d = std::abs(at(x - 1, y) - 2 * at(x, y) + at(x + 1, y));
+            for (int p = 2; p <= 6; ++p) {
+                sumX[p][x % p] += d;
+                countX[p][x % p] += 1;
+            }
+        }
+    }
+    for (uint32_t x = 8; x + 8 < width; x += 16) {
+        for (uint32_t y = 1; y + 1 < height; ++y) {
+            const int d = std::abs(at(x, y - 1) - 2 * at(x, y) + at(x, y + 1));
+            for (int p = 2; p <= 6; ++p) {
+                sumY[p][y % p] += d;
+                countY[p][y % p] += 1;
+            }
+        }
+    }
+    double strength[7] = {};
+    int blurriestX[7] = {}, blurriestY[7] = {};
+    for (int p = 2; p <= 6; ++p) {
+        double unevenness = 0.0;
+        for (int axis = 0; axis < 2; ++axis) {
+            const double* sum = axis == 0 ? sumX[p] : sumY[p];
+            const double* count = axis == 0 ? countX[p] : countY[p];
+            double lo = 1e30, hi = 0.0, total = 0.0;
+            int blurriest = 0;
+            for (int k = 0; k < p; ++k) {
+                const double m = count[k] > 0 ? sum[k] / count[k] : 0.0;
+                total += m;
+                hi = std::max(hi, m);
+                if (m < lo) {
+                    lo = m;
+                    blurriest = k;
+                }
+            }
+            const double mean = total / p;
+            if (mean < 0.5) return info;  // too flat to tell (a black screen)
+            unevenness += (hi - lo) / mean;
+            (axis == 0 ? blurriestX : blurriestY)[p] = blurriest;
+        }
+        strength[p] = unevenness * 0.5;
+    }
+    // Periods that stand out from every period they share nothing with. A
+    // pattern every 3 pixels also shows at 6, so pick the smallest period
+    // that all the others are multiples of.
+    bool stands[7] = {};
+    for (int p = 2; p <= 6; ++p) {
+        double others = 0.0;
+        for (int q = 2; q <= 6; ++q) {
+            if (q % p != 0 && p % q != 0) others = std::max(others, strength[q]);
+        }
+        stands[p] = strength[p] >= 0.15 && strength[p] >= 2.0 * others;
+    }
+    int best = 0;
+    for (int p = 2; p <= 6 && best == 0; ++p) {
+        if (!stands[p]) continue;
+        bool coversAll = true;
+        for (int q = 2; q <= 6; ++q) coversAll = coversAll && (!stands[q] || q % p == 0);
+        if (coversAll) best = p;
+    }
+    if (best == 0) return info;
+    info.period = best;
+    info.strength = strength[best];
+    // A centred scaler stretching by 1.5 blurs position 1 of each group the
+    // most (x mod 3 == 1); the offset says how far this one is from that.
+    info.offsetX = (blurriestX[best] - 1 + best) % best;
+    info.offsetY = (blurriestY[best] - 1 + best) % best;
+    return info;
+}
+
+bool StretchTracker::Add(const StretchInfo& info) {
+    recent_[next_] = info;
+    next_ = (next_ + 1) % kWindow;
+    if (count_ < kWindow) ++count_;
+    // The answer most recent frames agree on (period and offsets).
+    StretchInfo winner;
+    int winnerVotes = 0;
+    for (int i = 0; i < count_; ++i) {
+        int votes = 0;
+        for (int j = 0; j < count_; ++j) {
+            votes += recent_[j].period == recent_[i].period && recent_[j].offsetX == recent_[i].offsetX &&
+                     recent_[j].offsetY == recent_[i].offsetY;
+        }
+        if (votes > winnerVotes) {
+            winnerVotes = votes;
+            winner = recent_[i];
+        }
+    }
+    if (count_ < kWindow || winnerVotes * 4 < count_ * 3) return false;  // no clear majority yet
+    const bool changed = winner.period != current_.period || winner.offsetX != current_.offsetX ||
+                         winner.offsetY != current_.offsetY;
+    current_ = winner;
+    return changed;
 }
 
 bool IsRepeat(const LumaDiff& d) {

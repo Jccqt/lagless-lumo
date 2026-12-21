@@ -50,6 +50,40 @@ bool IsRepeat(const LumaDiff& d);
 // better to show the new frame straight away than a muddled mix.
 bool IsSceneCut(const LumaDiff& d);
 
+// Many Switch games draw at less than 1080p and the console stretches the
+// picture before sending it. A stretch by 1.5 (720p to 1080p) repeats every
+// 3 pixels: the blur differs between the 3 positions in each group, which
+// shows up as uneven sharpness by x mod 3 (and y mod 3). Other sizes repeat
+// every 4 (810p), 5 (864p) or 6 (900p) pixels.
+struct StretchInfo {
+    int period = 0;   // pixels per repeat, or 0 if no stretch was found
+    int offsetX = 0;  // which column of each group is the blurriest, minus 1
+    int offsetY = 0;  // the same for rows (0 for a centred 1.5x stretch)
+    double strength = 0.0;  // how uneven, for the log
+};
+
+// Measures one 8-bit brightness plane (bytesPerPixel as in SampleLumaGrid).
+// Reads every 16th row and column, so it takes well under a millisecond.
+StretchInfo DetectStretch(const uint8_t* plane, std::ptrdiff_t pitch, uint32_t width,
+                          uint32_t height, uint32_t bytesPerPixel);
+
+// Settles on a stretch only after it is seen in most recent frames, so a dark
+// or still scene doesn't make it flip.
+class StretchTracker {
+public:
+    // Returns true when the settled answer changed.
+    bool Add(const StretchInfo& info);
+    const StretchInfo& Current() const { return current_; }
+    void Reset() { *this = StretchTracker{}; }
+    static constexpr int kWindow = 8;
+
+private:
+    StretchInfo recent_[kWindow];
+    int count_ = 0;
+    int next_ = 0;
+    StretchInfo current_;
+};
+
 enum class SmoothAction {
     ShowCapture,    // show the frame just captured
     ShowInBetween,  // show the made-up frame now; the real one waits one capture

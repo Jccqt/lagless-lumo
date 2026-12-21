@@ -26,6 +26,7 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 set(LUMO_EMBEDDED_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/frame_gen.hlsl
     ${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/fsr1.hlsl
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/restore.hlsl
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fsr1/ffx_a.h
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fsr1/ffx_fsr1.h
 )
@@ -80,6 +81,7 @@ add_executable(LaglessLumo WIN32
     src/self_test.h
     src/shader_compile.cpp
     src/shader_compile.h
+    src/restorer.cpp
     src/upscaler.cpp
     src/upscaler.h
     src/video_capture.cpp

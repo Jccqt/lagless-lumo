@@ -15,6 +15,7 @@
 #include "frame_gen.h"
 #include "log.h"
 #include "renderer.h"
+#include "restorer.h"
 #include "shader_compile.h"
 #include "upscaler.h"
 
@@ -307,6 +308,140 @@ void TestSmallObject(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11V
     gen.Shutdown();
 }
 
+// Bilinear stretch of an RGBA picture, pixel centres lined up the usual way
+// (like the Switch's scaler).
+std::vector<uint8_t> StretchRgba(const std::vector<uint8_t>& src, int sw, int sh, int dw, int dh) {
+    std::vector<uint8_t> out(static_cast<size_t>(dw) * dh * 4);
+    for (int y = 0; y < dh; ++y) {
+        const double fy = (y + 0.5) * sh / dh - 0.5;
+        const int y0 = static_cast<int>(std::floor(fy));
+        const double ty = fy - y0;
+        const int ya = std::clamp(y0, 0, sh - 1), yb = std::clamp(y0 + 1, 0, sh - 1);
+        for (int x = 0; x < dw; ++x) {
+            const double fx = (x + 0.5) * sw / dw - 0.5;
+            const int x0 = static_cast<int>(std::floor(fx));
+            const double tx = fx - x0;
+            const int xa = std::clamp(x0, 0, sw - 1), xb = std::clamp(x0 + 1, 0, sw - 1);
+            for (int c = 0; c < 4; ++c) {
+                auto at = [&](int xx, int yy) {
+                    return static_cast<double>(src[(static_cast<size_t>(yy) * sw + xx) * 4 + c]);
+                };
+                const double v = (at(xa, ya) * (1 - tx) + at(xb, ya) * tx) * (1 - ty) +
+                                 (at(xa, yb) * (1 - tx) + at(xb, yb) * tx) * ty;
+                out[(static_cast<size_t>(y) * dw + x) * 4 + c] = static_cast<uint8_t>(v + 0.5);
+            }
+        }
+    }
+    return out;
+}
+
+// Shrinks a 3w/2 x 3h/2 RGBA picture to w x h by averaging (each output pixel
+// covers 1.5 x 1.5 input pixels).
+std::vector<double> ShrinkTwoThirds(const std::vector<uint8_t>& src, int w, int h) {
+    const int sw = w * 3 / 2;
+    std::vector<double> out(static_cast<size_t>(w) * h * 3, 0.0);
+    // Weights of input pixels for output pixel i along one axis.
+    auto weights = [](int i, int& first, double wts[3]) {
+        const double lo = i * 1.5, hi = lo + 1.5;
+        first = static_cast<int>(std::floor(lo));
+        for (int k = 0; k < 3; ++k) {
+            const double a = std::max(lo, static_cast<double>(first + k));
+            const double b = std::min(hi, static_cast<double>(first + k + 1));
+            wts[k] = std::max(0.0, b - a) / 1.5;
+        }
+    };
+    for (int y = 0; y < h; ++y) {
+        int fy;
+        double wy[3];
+        weights(y, fy, wy);
+        for (int x = 0; x < w; ++x) {
+            int fx;
+            double wx[3];
+            weights(x, fx, wx);
+            for (int j = 0; j < 3; ++j) {
+                for (int i = 0; i < 3; ++i) {
+                    const int yy = std::min(fy + j, h * 3 / 2 - 1), xx = std::min(fx + i, sw - 1);
+                    for (int c = 0; c < 3; ++c) {
+                        out[(static_cast<size_t>(y) * w + x) * 3 + c] +=
+                            wy[j] * wx[i] * src[(static_cast<size_t>(yy) * sw + xx) * 4 + c];
+                    }
+                }
+            }
+        }
+    }
+    return out;
+}
+
+// Restore on a picture drawn at 640x360 and stretched by 1.5 to 960x540, the
+// way the Switch stretches 720p to 1080p. Shrunk back to 640x360, the
+// restored picture must be much closer to what was drawn than the stretched
+// one is: it undid the blur.
+void TestRestore(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11VertexShader* vs) {
+    Note(L"Restore, a picture stretched by 1.5:");
+    const int w = 640, h = 360, sw = 960, sh = 540;
+    std::vector<uint8_t> drawn(static_cast<size_t>(w) * h * 4);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            uint8_t* p = &drawn[(static_cast<size_t>(y) * w + x) * 4];
+            for (int c = 0; c < 3; ++c) p[c] = SceneValue(x, y, c);
+            p[3] = 255;
+        }
+    }
+    const auto stretched = StretchRgba(drawn, w, h, sw, sh);
+
+    // The detector finds the stretch and where its groups start.
+    std::vector<uint8_t> luma(static_cast<size_t>(sw) * sh);
+    for (size_t i = 0; i < luma.size(); ++i) {
+        luma[i] = static_cast<uint8_t>((stretched[i * 4] * 54 + stretched[i * 4 + 1] * 183 +
+                                        stretched[i * 4 + 2] * 19) / 256);
+    }
+    const StretchInfo found = DetectStretch(luma.data(), sw, sw, sh, 1);
+    Note(L"Restore: stretch found every %d pixels, groups offset %d, %d.", found.period,
+         found.offsetX, found.offsetY);
+    Expect(found.period == 3 && found.offsetX == 0 && found.offsetY == 0,
+           L"Restore: the 720p-style stretch is found");
+
+    ComPtr<ID3D11Texture2D> inTex, outTex;
+    ComPtr<ID3D11ShaderResourceView> inSrv, outSrv;
+    ComPtr<ID3D11RenderTargetView> outRtv;
+    if (!MakeRgb(device, stretched, sw, sh, inTex, inSrv) ||
+        !MakeRgb(device, std::vector<uint8_t>(), sw, sh, outTex, outSrv) ||
+        FAILED(device->CreateRenderTargetView(outTex.Get(), nullptr, &outRtv))) {
+        Expect(false, L"Restore: make test pictures");
+        return;
+    }
+    Restorer restorer;
+    restorer.Init(device, context, vs);
+    const bool ran = restorer.Run(inSrv.Get(), sw, sh, found, outRtv.Get());
+    Expect(ran && !restorer.Failed(), L"Restore: shaders compile and the picture is restored");
+    if (!ran) return;
+    const auto restored = ReadBack(device, context, outTex.Get(), sw, sh);
+    if (restored.empty()) {
+        Expect(false, L"Restore: read the restored picture back");
+        return;
+    }
+    auto distance = [&](const std::vector<uint8_t>& big) {
+        const auto back = ShrinkTwoThirds(big, w, h);
+        double sum = 0.0;
+        size_t n = 0;
+        for (int y = 8; y < h - 8; ++y) {
+            for (int x = 8; x < w - 8; ++x) {
+                for (int c = 0; c < 3; ++c) {
+                    sum += std::abs(back[(static_cast<size_t>(y) * w + x) * 3 + c] -
+                                    drawn[(static_cast<size_t>(y) * w + x) * 4 + c]);
+                    ++n;
+                }
+            }
+        }
+        return sum / static_cast<double>(n);
+    };
+    const double before = distance(stretched), after = distance(restored);
+    Note(L"Restore: shrunk back, the stretched picture is %.2f levels from what was drawn; the "
+         L"restored one %.2f.", before, after);
+    Expect(after < before * 0.75, L"Restore: undoes most of the stretch's blur");
+    restorer.Shutdown();
+}
+
 void TestFsr1(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11VertexShader* vs,
               ID3D11SamplerState* sampler) {
     ComPtr<ID3DBlob> copyCode = CompileEmbedded("frame_gen.hlsl", "CopyPS", "ps_5_0");
@@ -395,6 +530,7 @@ int RunSelfTest() {
         TestSmallObject(device.Get(), context.Get(), vs.Get(), sampler.Get(), 16, 0, 4, fluid);
         TestSmallObject(device.Get(), context.Get(), vs.Get(), sampler.Get(), -12, 10, -6, fluid);
     }
+    TestRestore(device.Get(), context.Get(), vs.Get());
     TestFsr1(device.Get(), context.Get(), vs.Get(), sampler.Get());
 
     report += failures ? L"Self-test FAILED.\n" : L"Self-test passed.\n";

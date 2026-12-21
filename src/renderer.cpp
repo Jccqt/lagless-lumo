@@ -224,6 +224,7 @@ bool Renderer::Init(HWND hwnd) {
 
     if (!CreateShaders() || !CreateTargets()) return false;
     frameGen_.Init(device_.Get(), context_.Get(), fullscreenVs_.Get(), linearSampler_.Get());
+    restorer_.Init(device_.Get(), context_.Get(), fullscreenVs_.Get());
     upscalerPass_.Init(device_.Get(), context_.Get(), fullscreenVs_.Get(), linearSampler_.Get(),
                        copyPs_.Get());
     return true;
@@ -232,6 +233,7 @@ bool Renderer::Init(HWND hwnd) {
 void Renderer::Shutdown() {
     ReleaseOverlay();
     frameGen_.Shutdown();
+    restorer_.Shutdown();
     upscalerPass_.Shutdown();
     nv12ToRgbPs_.Reset();
     buttonSrv_.Reset();
@@ -245,6 +247,8 @@ void Renderer::Shutdown() {
     rgbSrv_.Reset();
     rgbRtv_.Reset();
     rgb_.Reset();
+    restoredRtv_.Reset();
+    restored_.Reset();
     planeASrv_.Reset();
     planeBSrv_.Reset();
     planeA_.Reset();
@@ -336,6 +340,10 @@ bool Renderer::EnsureFrameTextures(const FrameFormat& format) {
     rgb_.Reset();
     rgbRtv_.Reset();
     rgbSrv_.Reset();
+    restoredRtv_.Reset();
+    restored_.Reset();
+    stretchTracker_.Reset();
+    stretchPeriod_ = 0;
     for (auto& slot : staging_) slot = StagingSlot{};
     nextStaging_ = 0;
     hasFrame_ = false;
@@ -405,6 +413,12 @@ bool Renderer::EnsureFrameTextures(const FrameFormat& format) {
             rgbSrv_.Reset();
             return false;
         }
+        d.BindFlags = D3D11_BIND_RENDER_TARGET;
+        if (FAILED(device_->CreateTexture2D(&d, nullptr, &restored_)) ||
+            FAILED(device_->CreateRenderTargetView(restored_.Get(), nullptr, &restoredRtv_))) {
+            restored_.Reset();  // Restore just stays off
+            restoredRtv_.Reset();
+        }
     }
     return true;
 }
@@ -462,6 +476,25 @@ bool Renderer::UploadFrame(const CapturedFrame& frame, LumaGrid* grid) {
     if (grid) {
         SampleLumaGrid(data, pitch, f.width, f.height, f.subtype == MFVideoFormat_YUY2 ? 2 : 1,
                        *grid);
+    }
+    // Restore wants to know if the console stretched a smaller picture.
+    // About twice a second is plenty; it takes well under a millisecond.
+    if (restore_.load() && (uploads_++ % 30) == 0) {
+        const StretchInfo s = DetectStretch(data, pitch, f.width, f.height,
+                                            f.subtype == MFVideoFormat_YUY2 ? 2 : 1);
+        if (stretchTracker_.Add(s)) {
+            const StretchInfo& now = stretchTracker_.Current();
+            stretchPeriod_ = now.period;
+            if (now.period == 3) {
+                Log(L"Restore: the game draws at 720p and the console stretches it to %u lines.",
+                    f.height);
+            } else if (now.period != 0) {
+                Log(L"Restore: the picture is stretched (repeats every %d pixels), not from 720p.",
+                    now.period);
+            } else {
+                Log(L"Restore: no stretch found; the picture looks native.");
+            }
+        }
     }
 
     bool ok = false;
@@ -528,6 +561,7 @@ bool Renderer::PrepareSmooth(bool makeInBetween) {
     if (!hasFrame_ || frameGen_.Failed()) return false;
     if (!rgbReady_) ConvertToRgb();
     if (!rgbReady_) return false;
+    frameGen_.SetFluid(smoothFluid_.load());
     return frameGen_.OnNewFrame(rgb_.Get(), rgbSrv_.Get(), format_.width, format_.height,
                                 makeInBetween);
 }
@@ -591,6 +625,12 @@ void Renderer::ConvertToRgb() {
     context_->PSSetShaderResources(0, 2, none);
     context_->OMSetRenderTargets(0, nullptr, nullptr);
     rgbReady_ = true;
+
+    if (restore_.load() && restoredRtv_ && !restorer_.Failed() &&
+        restorer_.Run(rgbSrv_.Get(), format_.width, format_.height, stretchTracker_.Current(),
+                      restoredRtv_.Get())) {
+        context_->CopyResource(rgb_.Get(), restored_.Get());
+    }
 }
 
 // Direct2D shares the GPU device, so the states this renderer relies on

@@ -45,6 +45,8 @@ enum : UINT {
     kCmdReset,
     kCmdJustInTime,
     kCmdSmooth,
+    kCmdSmoothFluid,
+    kCmdRestore,
     kCmdExpandDevice = 5000,  // open or close a list in the panel
     kCmdExpandFormat,
     kCmdExpandSound,
@@ -202,6 +204,8 @@ int App::Run() {
     renderer_.SetUpscaler(options_.upscaler);
     smooth_ = options_.smooth;
     renderer_.SetSmooth(options_.smooth);
+    renderer_.SetSmoothFluid(options_.smoothFluid);
+    renderer_.SetRestore(options_.restore);
 
     // Settings can also be opened from the window's system menu (Alt+Space).
     if (HMENU system = GetSystemMenu(hwnd_, FALSE)) {
@@ -813,6 +817,7 @@ void App::RenderLoop() {
             presentingInBetween = false;
             presentingHeld = false;
             if (smoothOn) smoothGpuMs_ = renderer_.SmoothGpuMs();
+            if (renderer_.RestoreOn()) restoreGpuMs_ = renderer_.RestoreGpuMs();
             if (pending) {
                 const double stages[kStageCount] = {
                     (taken - arrival) * toMs, (uploaded - taken) * toMs,
@@ -988,8 +993,12 @@ void App::BuildPanelRows() {
                 add(Kind::Option, L"FSR 1, extra sharp", L"",
                     options_.upscaler == UpscalerKind::Fsr1Sharp, kCmdUpscalerFsr1Sharp);
             }
+            add(Kind::Toggle, L"Restore: sharper 720p games (undoes the Switch's stretch)", L"",
+                options_.restore, kCmdRestore);
             add(Kind::Toggle, L"Smooth mode: 30 fps games at 60 (adds about 17 ms)", L"",
                 options_.smooth, kCmdSmooth);
+            add(Kind::Toggle, L"Smooth mode: fluid look (blends what it can't follow)", L"",
+                options_.smoothFluid, kCmdSmoothFluid, options_.smooth);
             add(Kind::Toggle, L"Fullscreen", KeyText(HotkeyAction::Fullscreen), fullscreen_,
                 kCmdFullscreen);
             add(Kind::Toggle, L"Start in fullscreen", L"", options_.fullscreen,
@@ -1463,6 +1472,23 @@ void App::HandleSettingsCommand(UINT command) {
         ShowToast(L"Recordings and screenshots go next to the app again.");
     } else if (command == kCmdSmooth) {
         SetSmooth(!options_.smooth);
+    } else if (command == kCmdSmoothFluid) {
+        options_.smoothFluid = saved_.smoothFluid = !options_.smoothFluid;
+        renderer_.SetSmoothFluid(options_.smoothFluid);
+        SaveSettings(saved_);
+        Log(L"Smooth mode look: %s.", options_.smoothFluid ? L"fluid" : L"clean");
+        ShowToast(options_.smoothFluid
+                      ? L"Fluid look: what Smooth mode can't follow is blended (can ghost)."
+                      : L"Clean look: what Smooth mode can't follow shows the real frame.");
+        WakeRenderThread();
+    } else if (command == kCmdRestore) {
+        options_.restore = saved_.restore = !options_.restore;
+        renderer_.SetRestore(options_.restore);
+        SaveSettings(saved_);
+        Log(L"Restore: %s.", options_.restore ? L"on" : L"off");
+        ShowToast(options_.restore ? L"Restore on: sharper 720p games. The log shows its GPU time."
+                                   : L"Restore off.");
+        WakeRenderThread();
     } else if (command == kCmdUpscalerOff) {
         SetUpscaler(UpscalerKind::Off);
     } else if (command == kCmdUpscalerFsr1) {
@@ -1504,6 +1530,8 @@ void App::HandleSettingsCommand(UINT command) {
         renderer_.SetUpscaler(options_.upscaler);
         smooth_ = options_.smooth;
         renderer_.SetSmooth(options_.smooth);
+        renderer_.SetSmoothFluid(options_.smoothFluid);
+        renderer_.SetRestore(options_.restore);
         Log(L"Settings reset to defaults.");
         RequestRestart();
     }
@@ -1718,6 +1746,13 @@ void App::LogDelay() {
             sm.captures, sm.repeats, sm.repeats ? sm.repeatDiffSum / sm.repeats : 0.0, news,
             news ? sm.newDiffSum / news : 0.0,
             sm.captures ? 100.0 * sm.locked / sm.captures : 0.0, sm.made);
+    }
+    if (renderer_.RestoreOn()) {
+        const int period = renderer_.StretchPeriod();
+        Log(L"Restore, last 10 s: GPU time %.2f ms a frame; %s.", restoreGpuMs_.load(),
+            period == 3 ? L"720p game stretched by the console (tuned for this)"
+                        : period ? L"stretched picture, not from 720p (general restore)"
+                                 : L"no stretch found (general restore)");
     }
     if (s.frames == 0) return;
     const double n = static_cast<double>(s.frames);
