@@ -344,17 +344,7 @@ void FrameGenerator::Mark(ID3D11ShaderResourceView* curSrv) {
     Dispatch(errorCs_.Get(), marks_[0].width, marks_[0].height);
     UnbindCompute();
 
-    // marks_[0] -> grow -> marks_[1] -> soften -> marks_[0]
-    for (int pass = 0; pass < 2; ++pass) {
-        ID3D11ShaderResourceView* in = marks_[pass].srv.Get();
-        context_->CSSetShaderResources(9, 1, &in);
-        uav = marks_[1 - pass].uav.Get();
-        context_->CSSetUnorderedAccessViews(2, 1, &uav, nullptr);
-        Dispatch(pass == 0 ? spreadMaxCs_.Get() : spreadBlurCs_.Get(), marks_[0].width,
-                 marks_[0].height);
-        UnbindCompute();
-    }
-
+    // The share marked, measured before the marks grow.
     ID3D11ShaderResourceView* in = marks_[0].srv.Get();
     context_->CSSetShaderResources(9, 1, &in);
     uav = confidence_.uav.Get();
@@ -364,6 +354,17 @@ void FrameGenerator::Mark(ID3D11ShaderResourceView* curSrv) {
     context_->CSSetConstantBuffers(0, 1, &cb);
     context_->Dispatch(1, 1, 1);
     UnbindCompute();
+
+    // marks_[0] -> grow -> marks_[1] -> soften -> marks_[0]
+    for (int pass = 0; pass < 2; ++pass) {
+        in = marks_[pass].srv.Get();
+        context_->CSSetShaderResources(9, 1, &in);
+        uav = marks_[1 - pass].uav.Get();
+        context_->CSSetUnorderedAccessViews(2, 1, &uav, nullptr);
+        Dispatch(pass == 0 ? spreadMaxCs_.Get() : spreadBlurCs_.Get(), marks_[0].width,
+                 marks_[0].height);
+        UnbindCompute();
+    }
 }
 
 // Draws the in-between frame from the previous frame and this one.

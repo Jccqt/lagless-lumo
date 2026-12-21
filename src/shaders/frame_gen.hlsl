@@ -14,13 +14,13 @@
 //    blocks' guesses (and "no motion"), so small objects keep their own
 //    motion instead of taking the background's. RefineCS then does the same
 //    at 1/2 size with small steps, for motion accurate to about a pixel.
-// 5. ErrorCS, SpreadMaxCS, SpreadBlurCS: where the guess still doesn't fit
-//    (something appeared, vanished or changed shape), mark that area, grow
-//    the mark a little and soften its edge. ConfidenceCS measures how much
-//    of the picture is marked.
+// 5. ErrorCS: where the guess still doesn't fit (something appeared,
+//    vanished or changed shape), mark that area. ConfidenceCS measures how
+//    much of the picture is marked. SpreadMaxCS and SpreadBlurCS grow the
+//    marks by two cells and soften their edges.
 // 6. WarpPS: draws the in-between frame at full size. Marked areas show the
-//    newer real frame's content instead of a guess, so nothing tears or
-//    ghosts. Pixels that are still, and HUD pixels that have stayed still
+//    newer real frame as it is instead of a guess, so nothing tears or
+//    ghosts; that area just moves at 30 fps. Pixels that are still, and HUD pixels that have stayed still
 //    for a while (HistoryCS keeps count), come straight from the newer
 //    frame. If too much of the picture is marked (a fast turn), the whole
 //    in-between frame is the newer real frame.
@@ -61,7 +61,7 @@ RWTexture2D<float> confOut : register(u4);
 
 // Tuning, in 8-bit brightness levels, checked against the user's footage.
 static const float kErrLevels = 16.0;      // a 4x4 area whose guess misses by more is marked
-static const float kGate = 0.30;           // more than this share marked: show the real frame
+static const float kGate = 0.20;           // more than this share marked: show the real frame
 static const float kStillLevels = 2.0;     // unchanged pixel: copy it exactly
 static const float kHistoryStill = 4.0;    // "still" for the HUD history
 static const float kHistoryFrames = 6.0;   // still this many real frames in a row: treat as HUD
@@ -367,32 +367,32 @@ void ErrorCS(uint3 id : SV_DispatchThreadID) {
     uncOut[c] = sum * (255.0 / 16.0) > kErrLevels ? 1.0 : 0.0;
 }
 
-// Grows the marks by one cell: the largest of the 3x3 around.
+// Grows the marks by two cells: the largest of the 5x5 around.
 [numthreads(8, 8, 1)]
 void SpreadMaxCS(uint3 id : SV_DispatchThreadID) {
     const int2 c = int2(id.xy);
     if (any(c >= dstSize)) return;
     float m = 0.0;
-    [unroll] for (int y = -1; y <= 1; ++y) {
-        [unroll] for (int x = -1; x <= 1; ++x) {
+    [unroll] for (int y = -2; y <= 2; ++y) {
+        [unroll] for (int x = -2; x <= 2; ++x) {
             m = max(m, uncIn.Load(int3(clamp(c + int2(x, y), int2(0, 0), dstSize - 1), 0)));
         }
     }
     uncOut[c] = m;
 }
 
-// Softens the edge of the marks: the mean of the 3x3 around, a bit stronger.
+// Softens the edge of the marks: the mean of the 5x5 around, a bit stronger.
 [numthreads(8, 8, 1)]
 void SpreadBlurCS(uint3 id : SV_DispatchThreadID) {
     const int2 c = int2(id.xy);
     if (any(c >= dstSize)) return;
     float s = 0.0;
-    [unroll] for (int y = -1; y <= 1; ++y) {
-        [unroll] for (int x = -1; x <= 1; ++x) {
+    [unroll] for (int y = -2; y <= 2; ++y) {
+        [unroll] for (int x = -2; x <= 2; ++x) {
             s += uncIn.Load(int3(clamp(c + int2(x, y), int2(0, 0), dstSize - 1), 0));
         }
     }
-    uncOut[c] = saturate(s / 9.0 * 1.5);
+    uncOut[c] = saturate(s / 25.0 * 1.5);
 }
 
 // The share of the picture that is marked, by one group of 256 threads.
@@ -452,10 +452,11 @@ float4 WarpPS(VsOut i) : SV_Target {
     const float2 v = MotionAt(ip);
     const float3 a = prevRgb.SampleLevel(linearSampler, (p - 0.5 * v) * inv, 0).rgb;
     const float3 b = curRgb.SampleLevel(linearSampler, (p + 0.5 * v) * inv, 0).rgb;
-    // Where the guess doesn't fit, use the newer frame's content (moved
-    // halfway back) instead of mixing two different things into a ghost.
+    // Where the guess doesn't fit, show the newer real frame as it is
+    // rather than mixing two different things into a ghost or moving it
+    // by a wrong guess, which shreds edges.
     const float u = uncIn.Load(int3(min(ip / 4, dstSize - 1), 0));
-    return float4(lerp(0.5 * (a + b), b, u), 1.0);
+    return float4(lerp(0.5 * (a + b), b0, u), 1.0);
 }
 
 // One triangle that covers the whole target (the self-test draws with it;
