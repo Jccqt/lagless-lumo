@@ -344,6 +344,13 @@ channels and reduced-resolution convolutions. Evaluate each network in isolation
 | Open-source game scenes rendered on the PC | Exact motion and visibility |
 | Research sets such as [QRISP](https://www.qualcomm.com/developer/software/qualcomm-rasterized-images-dataset) | Variety, only if the license permits distributing trained weights |
 
+| [Blender open movies](https://studio.blender.org/films/) | Openly licensed characters and motion. Check the license of each film |
+| A Switch left running, such as computer-only matches or title screen demos | Real capture footage without anyone playing. Use it mainly for testing |
+
+Prefer rendered scenes and open movies for the general model, since both can be collected without
+playing. Avoid videos from streaming sites. Their compression removes the detail the model has to
+learn, and their terms and copyright rarely allow this use.
+
 Footage of a regression game used for training cannot also judge the result. Keep separate scenes
 for testing and report them apart from unseen games.
 
@@ -653,5 +660,5 @@ for reverting them. If a target changes, preserve the original and explain the e
 | Phase | Evidence or decision | Next action |
 | --- | --- | --- |
 | 0 | Source review at `02aacfc` and [synthetic timing predictions](#scheduling-experiment). The capture card and `nvofapi64.dll` are present on the reference PC. No instrumented gameplay results yet. | Collect screenshots and baseline traces for both games. Run an optical flow capability check. |
-| 1 | [Synthetic recovery results](#what-the-simulation-shows) from a one-off script that is not in the repository. | Reproduce them in the analyzer's tests, then run it on real screenshots. |
+| 1 | [Synthetic recovery results](#what-the-simulation-shows) from a one-off script that is not in the repository. The analyzer in [pull request 11](https://github.com/Jccqt/lagless-lumo/pull/11) reproduces the size search, recovery and HUD results on synthetic images. The multi-frame rows are not reproduced. | Run the analyzer on real screenshots. |
 | Order | Exact recovery moved ahead of motion work and temporal super-resolution moved after the learned models. The simulation favors the first and shows the second depends on accurate motion. | Revisit after the first real analyzer verdicts. |
