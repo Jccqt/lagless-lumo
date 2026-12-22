@@ -128,3 +128,33 @@ else()
 endif()
 enable_testing()
 add_test(NAME SmoothModeLogic COMMAND LaglessLumoTests)
+
+# The stretch analyzer (tools/analyze): an offline tool that checks
+# screenshots. The viewer doesn't use it.
+add_executable(LumoAnalyze
+    tools/analyze/main.cpp
+    src/frame_gen_logic.cpp
+    src/frame_gen_logic.h
+    src/native_grid.cpp
+    src/native_grid.h
+)
+target_compile_definitions(LumoAnalyze PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
+    _WIN32_WINNT=0x0A00 WINVER=0x0A00)
+target_link_libraries(LumoAnalyze PRIVATE ole32 uuid windowscodecs)
+if(MSVC)
+    target_compile_options(LumoAnalyze PRIVATE /W4 /permissive- /utf-8)
+else()
+    target_link_options(LumoAnalyze PRIVATE -municode -static)
+endif()
+
+add_executable(NativeGridTests
+    tests/native_grid_test.cpp
+    src/native_grid.cpp
+    src/native_grid.h
+)
+if(MSVC)
+    target_compile_options(NativeGridTests PRIVATE /W4 /permissive- /utf-8)
+else()
+    target_link_options(NativeGridTests PRIVATE -static)
+endif()
+add_test(NAME NativeGrid COMMAND NativeGridTests)

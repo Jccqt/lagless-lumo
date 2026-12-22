@@ -22,8 +22,12 @@ jobs:
       - name: Build
         run: cmake --build build --config Release --parallel
 
-      - name: Smooth mode logic tests
-        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Logic tests
+        run: ctest --test-dir build -C Release --verbose
+
+      - name: Stretch analyzer check
+        shell: pwsh
+        run: ./tools/analyze/smoke_test.ps1 -Exe build/Release/LumoAnalyze.exe
 
       - name: GPU self-test (software GPU)
         shell: pwsh
@@ -36,7 +40,8 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item build/Release/LaglessLumo.exe dist/
+          Copy-Item build/Release/LaglessLumo.exe, build/Release/LumoAnalyze.exe dist/
+          Copy-Item tools/analyze/README.md dist/LumoAnalyze.md
           Copy-Item README.md, LICENSE dist/
           Copy-Item third_party/fsr1/LICENSE.txt dist/LICENSE-AMD-FSR1.txt
           & dist/LaglessLumo.exe --help | Out-Null
