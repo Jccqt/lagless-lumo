@@ -4,9 +4,11 @@
 PC display. The PC does all extra work. Keep the original low-delay viewer available with one
 switch. Cap enhancement at **1920 × 1080 and 60 frames per second**.
 
-**Status.** Research and source review are complete for baseline `02aacfc`. Hardware validation
-is pending. [Start with Phase 0](#development-milestones) and collect a baseline before changing
-the renderer. [Labs](SETTINGS.md#labs) describes the features available today.
+**Status.** Revised December 22, 2026. The source review covers baseline `02aacfc`.
+[Undoing the console's stretch with math](#recover-the-image-the-game-drew) works on synthetic
+images. **No real capture has been tested yet.** [Start with Phase 0](#development-milestones) and
+collect a baseline before changing the renderer. [Labs](SETTINGS.md#labs) describes the features
+available today.
 
 [Audit](#current-implementation) · [Design](#proposed-pipeline) · [Math](#reconstruction-and-motion) ·
 [Budgets](#performance-budgets) · [Testing](#testing-and-evidence) ·
@@ -23,6 +25,19 @@ intermediate images. It cannot increase game simulation speed, reduce loading ti
 the correct contents of hidden surfaces or give a 30 fps game native 60 fps input response.
 For example, [AMD's FSR 3 integration](https://gpuopen.com/fidelityfx-super-resolution-3/)
 uses engine motion vectors, depth and UI handling that the capture card cannot supply.
+
+### What is feasible
+
+These are expectations to test. They are not results.
+
+| Goal | Expectation | Reason |
+| --- | --- | --- |
+| Undo a plain 720p or 900p stretch | Close to exact | The stretch is a [solvable linear system](#recover-the-image-the-game-drew) |
+| Cleaner 1080p edges and text | Good | A recovered 720p image is an easier input than a blurred 1080p one |
+| Extra real detail | Partial | It exists only across several moving frames. Anything beyond that is a learned guess |
+| Smoother motion from 30 fps | Good on pans, weaker on effects | HDMI carries no depth or motion vectors |
+| 60 fps input response, better assets, draw distance, loading | Not possible | The console never computes or sends them |
+| In-between frames with no added delay | Not possible | The next real frame must arrive first |
 
 | Design constraint | Decision |
 | --- | --- |
@@ -77,8 +92,9 @@ them to compare changes. They say nothing about how many images reached the moni
 - **Final Fantasy Resonance.** The player saw little change in sharpness or smoothness.
   [Square Enix describes the HD-2D presentation](https://eu.store.square-enix-games.com/final-fantasy-resonance)
   and [RPG Site compares the versions](https://www.rpgsite.net/feature/21588-final-fantasy-resonance-switch-2-vs-steam-deck-full-game-rog-ally-ayn-thor-settings-performance).
-  Test camera scrolling, small sprites, dialogue, animated UI and spell effects. Check for
-  missed cadence, whole-frame copies and deliberate stepped animation separately.
+  Published accounts agree on a 30 fps target for Switch 1 and conflict on how steadily it holds.
+  Measure it here. Test camera scrolling, small sprites, dialogue, animated UI and spell effects.
+  Check for missed cadence, whole-frame copies and deliberate stepped animation separately.
 
 ## Proposed pipeline
 
@@ -88,11 +104,12 @@ flowchart TD
   B --> C[Raw luma and color]
   B --> D[Original recording and screenshots]
   C --> E[Cadence, cuts and UI masks]
-  C --> F[Blur and scale estimates]
+  C --> F[Source height, filter and HUD map]
   C --> G[Bidirectional motion]
   E --> G
   G --> H[Confidence and visibility]
-  F --> I[Reconstruct real frames up to 1080p]
+  F --> E
+  F --> I[Recover and enlarge real frames up to 1080p]
   H --> I
   E --> I
   I --> J[Enhanced real frame history]
@@ -110,6 +127,8 @@ flowchart TD
 - **Analysis** separates changes in the world from HUD activity. Estimate motion on real,
   unsharpened frames. Store vectors in source pixels and convert them to output coordinates
   once when sampling reconstructed images.
+- **Recovery** undoes the console's stretch when the model fits. Its leftover error marks pixels
+  drawn at 1080p, usually the HUD. Pacing, motion and reconstruction share that map.
 - **Reconstruction** processes each unique world frame once. Reuse the result for repeats while
   applying current protected UI pixels. Keep a short history of real observations only.
 - **Presentation** selects the newest safe image. Never feed an interpolated image back into
@@ -153,7 +172,60 @@ extrapolate across those gaps or queue a late intermediate behind its real succe
 These equations define candidate algorithms. Fit thresholds on development clips and freeze
 them before evaluating held-out games. Benchmark each addition against the simpler path.
 
+### Recover the image the game drew
+
+If a game draws at 720p and the console enlarges it with a fixed linear filter, a 1080p capture
+holds more samples than there are unknowns. Solve for the original before asking a network to
+guess. For capture $y$, drawn image $x$ of height $h$ and enlargement filter $U_h$,
+
+$$
+y = U_h x + n,\qquad
+\hat x_h = (U_h^\top U_h + \lambda I)^{-1} U_h^\top y.
+$$
+
+The filter is separable, so each axis is a banded system. Find the source height one axis at a
+time by enlarging each candidate again and measuring what does not match. Dividing by the noise that a fit of that size
+would leave stops large candidates from winning just because they can fit anything.
+
+$$
+r(h) = \frac{\operatorname{mean}\left|y - U_h \hat x_h\right|}{\sqrt{1 - h/1080}},\qquad
+M(p) = \left[\,\left|y - U_h \hat x_h\right|(p) > \tau\,\right]
+$$
+
+A sharp dip in $r$ identifies the height and filter. $M$ marks pixels the model cannot explain,
+such as a HUD drawn at 1080p over a 720p world. [Descale](https://github.com/Irrational-Encoding-Wizardry/vapoursynth-descale)
+uses the same banded solve to undo upscaling in video.
+
+#### What the simulation shows
+
+A synthetic scene with edges, thin lines and texture was drawn small, enlarged to 240 × 240 pixels
+with four common filters, then given 0.5 levels of noise and 8-bit rounding. Heights are scaled to
+a 1080-line output. The filter length and linear light rows used random lines of pixels instead. **These numbers are simulated.**
+
+| Check | Result |
+| --- | --- |
+| Recovered 720p compared with the drawn image | 51–54 dB. Plain downscaling gives 29–34 dB |
+| Recovered 900p | 49–52 dB |
+| Height search at 720, 774, 810 and 900 lines | Error at the true height is about 5 to 7 times lower than at neighboring heights |
+| HUD drawn at 1080p | Mean error 35.8 levels in the HUD box and 0.34 in the world |
+| Inverse filter length | 17 taps per axis lose at most 0.3 dB compared with the full solve |
+| Wrong filter assumed | 31–44 dB |
+| Enlarged in linear light but solved in gamma | 31–34 dB |
+| Four frames with exactly known motion | 3.8–4.3 dB above the best simple enlargement |
+| Four frames with 0.25–0.5 pixel motion error | From 0.8 dB above to 5.4 dB below it |
+
+The last two rows used one global pan and one noise draw, so treat them as a direction only. They
+are the reason [temporal super-resolution](#development-milestones) comes late. It needs motion that
+is accurate to a small fraction of a pixel.
+
+**Expected failures.** Recovery does not apply to FSR 1, which
+[Splatoon 3 lists in its licenses](https://www.gonintendo.com/comments/5075), to temporal upscalers,
+to effects applied after scaling or to MJPG capture. NV12 and YUY2 also store less color detail
+than brightness, so solve for brightness only. Use Restore or the original picture in these cases.
+
 ### Estimate what degraded the picture
+
+Use this general model when exact recovery does not fit.
 
 $$
 Y_t = Q_t(U_t D_t B_t X_t) + n_t = H_t(X_t) + n_t
@@ -215,7 +287,9 @@ Compare the existing multiscale shader with [AMD's optical flow approach](https:
 Fit robust camera motion first, then refine local deviations near edges at half resolution.
 The [GTX 1660 Ti uses TU116](https://www.nvidia.com/en-us/geforce/news/geforce-gtx-1660-ti-advanced-shaders-streaming-multiprocessor/).
 [NVIDIA's capability table](https://docs.nvidia.com/video-technologies/optical-flow-sdk/nvofa-application-note/)
-suggests a Direct3D 11 hardware path with 4 × 4 vectors and no hardware cost map on Turing.
+lists 4 × 4 vectors and no hardware cost map on Turing, and supports every Turing chip except TU117.
+Its 1080p figures on a Turing RTX 6000 range from 225 to 768 fps depending on the preset. The
+reference PC has the driver file `nvofapi64.dll`, but no optical flow call has been run on it.
 Probe support at runtime using the [NVOF API](https://docs.nvidia.com/video-technologies/optical-flow-sdk/nvofa-programming-guide/index.html).
 Compute confidence in Lumo and include synchronization overhead in comparisons.
 
@@ -233,15 +307,52 @@ $$
 Evaluate the division only when the weight sum exceeds $\epsilon$. If only one source sees
 the background, use that source. If neither is reliable, use a real sample locally. Preserve
 protected UI pixels exactly. Reserve full-frame rejection for cuts or widespread failure.
+Most background uncovered by a moving object is visible in one of the two real frames, so choosing
+the correct side should remove more ghosting than blending both.
 Compare visibility weighting from [Super SloMo](https://arxiv.org/abs/1712.00080)
 with collision handling from [Softmax Splatting](https://arxiv.org/abs/2003.05534).
 Use [RIFE](https://arxiv.org/abs/2011.06294) as an offline comparison for arbitrary target times.
+One port lists its [4.25-lite model](https://huggingface.co/fastforks/rife) at 14–21 ms per 1080p
+frame on an RTX 5060 Ti, which rules it out for live use on the reference GPU.
+
+### Follow curved motion
+
+A straight line between two frames is wrong when an object turns or a camera speeds up. One older
+real frame $T_{-1}$ supplies the change without waiting for another frame. For evenly spaced frames
+and a point at $x_0$ in the older of the two frames being interpolated,
+
+$$
+v = F_{0\to1}(x_0),\qquad a = F_{0\to1}(x_0)+F_{0\to-1}(x_0),\qquad
+x(t) = x_0 + t\,v - \tfrac{1}{2}t(1-t)\,a.
+$$
+
+At $t=0.5$ the correction is $-a/8$. Apply it only where all three frames agree and fall back to a
+straight line elsewhere.
 
 ## AI experiments
 
 Train two independent small networks. One predicts bounded detail corrections and strength.
 The other refines confidence and visibility near motion boundaries. Begin with eight feature
 channels and reduced-resolution convolutions. Evaluate each network in isolation.
+
+### Training sources
+
+| Source | Use |
+| --- | --- |
+| Free PC demos of [Digimon Story Time Stranger](https://store.steampowered.com/app/3815860/Digimon_Story_Time_Stranger_Demo/) and [Final Fantasy Resonance](https://screenrant.com/square-enix-final-fantasy-resonance-free-steam-demo/) | 1080p60 reference footage from the regression games. Check the terms of each demo first |
+| Switch games reported to run at native 1080p60, such as [Mario Kart 8 Deluxe](https://www.nintendolife.com/news/2017/03/mario_kart_8_deluxe_runs_at_60fps_in_1080p_when_docked) | Real middle frames and sharp targets. Confirm native resolution with the analyzer |
+| Open-source game scenes rendered on the PC | Exact motion and visibility |
+| Research sets such as [QRISP](https://www.qualcomm.com/developer/software/qualcomm-rasterized-images-dataset) | Variety, only if the license permits distributing trained weights |
+
+Footage of a regression game used for training cannot also judge the result. Keep separate scenes
+for testing and report them apart from unseen games.
+
+Start with one general model. Then test optional weights tuned to a single game.
+[DLSS 1.0 was trained per game](https://www.anandtech.com/show/15648), and
+[one cloud gaming study](https://arxiv.org/abs/2501.06880) reports a 1.81 dB average gain from
+content-specific fine-tuning.
+
+### Training recipe
 
 1. Build paired sequences from owned or licensed high-quality gameplay and synthetic scenes.
    Simulate blur, different sampling kernels and phases, dynamic scaling, chroma subsampling,
@@ -347,15 +458,22 @@ Start with [the hardware record](README.md#tested-on) and [Labs](SETTINGS.md#lab
 - [x] Identify the information available over HDMI and review the research above.
 - [ ] Confirm actual card formats, refresh rates, driver and GPU capabilities. Collect logs
   and short, reproducible routes for both regression cases.
+- [ ] Save about ten screenshots per game from varied scenes in NV12 or YUY2. Cover both
+  regression games and one game reported to run at native 1080p.
 
 **Done when** both games are documented with observed symptoms, active settings and
 baseline build ID. Keep suspected causes separate from verified ones.
 
-### Phase 1 · Diagnostics and reproducible benchmarking
+### Phase 1 · Diagnostics, replay and stretch analysis
 
-**Planned.** Depends on Phase 0. Start in [capture](src/video_capture.h),
+**Analyzer planned first.** The analyzer needs only the Phase 0 screenshots. The rest depends
+on Phase 0. Start in [stretch detection](src/frame_gen_logic.cpp), [capture](src/video_capture.h),
 [render loop](src/app.cpp), [composition](src/shaders/frame_gen.hlsl) and [self-test](src/self_test.cpp).
 
+- [ ] Build an offline analyzer that reports the likely source height, filter and confidence
+  for a screenshot, and writes the recovered image and HUD map. Test it on known stretches.
+- [ ] Run it on both regression games and a native 1080p game. Record the verdict per game,
+  including the ones where recovery fails.
 - [ ] Add timestamped replay and diagnostic output before and after enhancement. Retain the
   existing original recording path. Read GPU counters asynchronously.
 - [ ] Track unique frames, cadence lock, requests, whole-frame copies, local fallback area,
@@ -363,8 +481,9 @@ baseline build ID. Keep suspected causes separate from verified ones.
 - [ ] Reproduce the [scheduling experiment](#scheduling-experiment) on the baseline. Compare
   both games with the four existing combinations of Smooth and Restore.
 
-**Done when** replay reproduces all five request counts, a forced full copy scores zero
-useful interpolation, and both games have traces that distinguish the source from Lumo.
+**Done when** every tested game has a recorded analyzer verdict, replay reproduces all five
+request counts, a forced full copy scores zero useful interpolation, and both games have traces
+that distinguish the source from Lumo.
 
 ### Phase 2 · Adaptive frame pacing and cadence detection
 
@@ -372,7 +491,7 @@ useful interpolation, and both games have traces that distinguish the source fro
 [pacer](src/frame_gen_logic.cpp), [render loop](src/app.cpp) and [logic tests](tests/frame_gen_logic_test.cpp).
 
 - [ ] Carry source timestamps through capture. Track tile changes, noise and independently
-  animated overlays. Estimate world cadence over a rolling window.
+  animated overlays. Estimate world cadence over a rolling window, excluding HUD pixels.
 - [ ] Schedule by target time, expire late work and reset on discontinuities. Pass the
   interpolation fraction to the renderer. Until arbitrary times are supported, bypass
   unsupported positions and record why.
@@ -380,7 +499,26 @@ useful interpolation, and both games have traces that distinguish the source fro
 **Done when** timing tests cover both input rates, stalls, mixed HUD and 30/60 transitions,
 with no unbounded queue, no synthetic frames across cuts and no holds on steady native 60 fps.
 
-### Phase 3 · Improved optical flow and hardware acceleration
+### Phase 3 · Exact recovery and 1080p reconstruction
+
+**Planned.** Depends on the Phase 1 analyzer verdicts. Can proceed independently of Phase 2.
+Work in [renderer](src/renderer.cpp), [Restore](src/restorer.cpp) and [upscaler](src/upscaler.cpp).
+
+- [ ] Run the inverse filter as two short shader passes when the analyzer model fits. Keep
+  the original pixels where the HUD map says the model does not apply.
+- [ ] Enlarge the recovered image to 1080p. Compare FSR 1, a plain filter and a small network
+  that takes the clean low-resolution image. Keep the existing Restore for everything else.
+- [ ] Separate original analysis textures from enhanced outputs. Test sudden scale changes,
+  crisp controls and sharp text on soft backgrounds, and the resolution ceiling on resizes.
+
+**Done when** both genuine 720p and stretched 1080p groups improve median LPIPS over existing
+Restore and their other baselines, native protected controls remain unchanged, the added cost
+is under 2 ms on the reference GPU and no enhancement target exceeds 1920 × 1080.
+
+**If recovery fails** on most tested games, record it, skip the first task and spend this phase
+improving the learned Restore with the same comparisons.
+
+### Phase 4 · Improved optical flow and hardware acceleration
 
 **Planned.** Depends on Phase 2. Work in [frame generation](src/frame_gen.cpp),
 [motion shaders](src/shaders/motion.hlsl) and [build configuration](CMakeLists.txt).
@@ -394,63 +532,57 @@ with no unbounded queue, no synthetic frames across cuts and no holds on steady 
 and a forced backend failure returns to working D3D11 shaders. Retain the portable backend
 as default unless hardware wins within budget on the tested configuration.
 
-### Phase 4 · Occlusion-aware frame generation
+### Phase 5 · Occlusion-aware frame generation
 
-**Planned.** Depends on Phase 3. Work in [frame generation](src/frame_gen.h),
-[composition](src/shaders/frame_gen.hlsl) and [GPU tests](src/self_test.cpp).
+**Planned.** Depends on Phase 4. Build beside the current Smooth mode, which stays available.
+Work in [frame generation](src/frame_gen.h), [composition](src/shaders/frame_gen.hlsl) and
+[GPU tests](src/self_test.cpp).
 
 - [ ] Implement target-time projection, visibility weighting and local rejection. Test
   $t=0.25$, $0.5$ and $0.75$ against known motion and exercise zero-weight regions.
+- [ ] Add [curved motion](#follow-curved-motion) from one older real frame. Compare it with
+  straight-line motion on turns and camera acceleration.
 - [ ] Replace the blanket 20% cutoff with measured local fallback and explicit cut handling.
   Test thin objects, revealed backgrounds, transparency, menus and fast turns.
 
 **Done when** held-out boundary error improves over current Smooth, protected HUD pixels
 remain exact and Digimon battle comparisons show no new severe distortions.
 
-### Phase 5 · Adaptive 1080p image reconstruction
+### Phase 6 · Specialized lightweight AI models
 
-**Planned.** Depends on Phase 1. Can proceed independently of Phases 2–4.
-Work in [renderer](src/renderer.cpp), [Restore](src/restorer.cpp) and [upscaler](src/upscaler.cpp).
-
-- [ ] Separate original analysis textures from enhanced outputs. Choose enlargement,
-  same-size restoration or bypass according to measured degradation and viewport.
-- [ ] Compare all simulated scales, sudden changes, crisp controls and sharp text on soft
-  backgrounds. Verify the resolution ceiling across window resizes.
-
-**Done when** both genuine 720p and stretched 1080p groups improve median LPIPS over their
-respective baselines, native protected controls remain unchanged and no enhancement target
-exceeds 1920 × 1080.
-
-### Phase 6 · Temporal super-resolution
-
-**Planned.** Depends on Phases 3 and 5. Work in [renderer](src/renderer.h),
-[Restore](src/restorer.cpp) and [motion](src/shaders/motion.hlsl).
-
-- [ ] Share motion between reconstruction and interpolation. Test zero, one and two prior
-  real frames. Bound reuse by confidence, visibility and local color range.
-- [ ] Exercise cuts, scene changes, repeated stills, reconnects and moving foliage. Ensure
-  reconstruction also works with frame generation disabled.
-
-**Done when** temporal error improves over Phase 5 on held-out pans without worsening median
-LPIPS, stale images after resets or increasing error during a long static replay.
-
-### Phase 7 · Specialized lightweight AI models
-
-**Planned.** Depends on Phases 4 and 6. Work in [training](tools/restore/train.py),
+**Planned.** Depends on Phases 3 and 5. Work in [training](tools/restore/train.py),
 [export](tools/restore/export_hlsl.py) and [GPU reference tests](src/self_test.cpp).
 
 - [ ] Version the paired data recipe and splits. Train and compare restoration only,
   visibility only, both models and neither model.
 - [ ] Export candidates, compare CPU and GPU output, and measure combined cost on the
   reference GPU. Keep training dependencies out of the viewer.
+- [ ] After the general models pass, test optional weights tuned to one game. Report the gain
+  over the general model on scenes that were not used for tuning.
 
 **Done when** each model has a reproducible report and an adoption or rejection decision.
 Require CPU/GPU agreement within one 8-bit level per channel on test patches and improvement
 on held-out clips within budget before enabling a model.
 
+### Phase 7 · Temporal super-resolution
+
+**Planned, may be rejected.** Depends on Phases 3 and 4. Work in [renderer](src/renderer.h),
+[Restore](src/restorer.cpp) and [motion](src/shaders/motion.hlsl).
+
+- [ ] Measure motion error on real clips first. Stop here if it is too large for the
+  [multi-frame gain](#what-the-simulation-shows) to survive.
+- [ ] Share motion between reconstruction and interpolation. Test zero, one and two prior
+  real frames. Bound reuse by confidence, visibility and local color range.
+- [ ] Exercise cuts, scene changes, repeated stills, reconnects and moving foliage. Ensure
+  reconstruction also works with frame generation disabled.
+
+**Done when** temporal error improves over Phase 3 on held-out pans without worsening median
+LPIPS, stale images after resets or increasing error during a long static replay. A recorded
+rejection also closes this phase.
+
 ### Phase 8 · Automatic game-aware enhancement
 
-**Planned.** Depends on Phase 7's decisions. Work in [options](src/options.h),
+**Planned.** Depends on the decisions in Phases 6 and 7. Work in [options](src/options.h),
 [settings](src/settings.cpp), [panel](src/app.cpp) and [settings guide](SETTINGS.md).
 
 - [ ] Offer `Enhancement=off|auto|custom`, `GraphicsStyle=auto|3d|pixel-art` and
@@ -520,4 +652,6 @@ for reverting them. If a target changes, preserve the original and explain the e
 
 | Phase | Evidence or decision | Next action |
 | --- | --- | --- |
-| 0 | Source review at `02aacfc` and [synthetic timing predictions](#scheduling-experiment). No instrumented gameplay results yet. | Collect baseline traces for both games and verify hardware optical flow support. |
+| 0 | Source review at `02aacfc` and [synthetic timing predictions](#scheduling-experiment). The capture card and `nvofapi64.dll` are present on the reference PC. No instrumented gameplay results yet. | Collect screenshots and baseline traces for both games. Run an optical flow capability check. |
+| 1 | [Synthetic recovery results](#what-the-simulation-shows) from a one-off script that is not in the repository. | Reproduce them in the analyzer's tests, then run it on real screenshots. |
+| Order | Exact recovery moved ahead of motion work and temporal super-resolution moved after the learned models. The simulation favors the first and shows the second depends on accurate motion. | Revisit after the first real analyzer verdicts. |
