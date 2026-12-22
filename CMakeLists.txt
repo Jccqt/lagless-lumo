@@ -157,4 +157,7 @@ if(MSVC)
 else()
     target_link_options(NativeGridTests PRIVATE -static)
 endif()
-add_test(NAME NativeGrid COMMAND NativeGridTests)
+# In groups, so ctest --parallel can run them side by side.
+foreach(group bilinear filters native overlay)
+    add_test(NAME NativeGrid.${group} COMMAND NativeGridTests ${group})
+endforeach()

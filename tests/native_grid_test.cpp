@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <random>
+#include <string>
 #include <vector>
 
 #include "../src/native_grid.h"
@@ -149,7 +150,7 @@ void Print(const char* name, const GridReport& r) {
                 r.down.error, r.across.dip, r.down.dip, r.nextBestError);
 }
 
-void TestFindsAndRecovers() {
+void TestFindsAndRecovers(bool bilinear) {
     struct Case {
         const char* name;
         int height;
@@ -168,6 +169,7 @@ void TestFindsAndRecovers() {
         {"720 bilinear linear light", 720, StretchFilter::Bilinear, true},
     };
     for (const Case& c : cases) {
+        if ((c.filter == StretchFilter::Bilinear && !c.linear) != bilinear) continue;
         const GrayImage drawn = Draw(c.height * kWidth / kHeight, c.height);
         const GrayImage captured = Capture(Console(drawn, c.filter, c.linear));
         const GridReport r = FindNativeGrid(captured);
@@ -243,12 +245,25 @@ void TestHud() {
 
 }  // namespace
 
-int main() {
-    TestFindsAndRecovers();
-    TestNativeIsNotStretched();
-    TestFlatPicture();
-    TestNoiseAndWrongFilter();
-    TestHud();
+// Runs every group, or only the one named, so ctest can run them side by side.
+int main(int argc, char** argv) {
+    const std::string only = argc > 1 ? argv[1] : "";
+    int ran = 0;
+    auto group = [&](const char* name) { return (only.empty() || only == name) && ++ran > 0; };
+    if (group("bilinear")) TestFindsAndRecovers(true);
+    if (group("filters")) TestFindsAndRecovers(false);
+    if (group("native")) {
+        TestNativeIsNotStretched();
+        TestFlatPicture();
+    }
+    if (group("overlay")) {
+        TestNoiseAndWrongFilter();
+        TestHud();
+    }
+    if (ran == 0) {
+        std::printf("Unknown test group: %s\n", only.c_str());
+        return 2;
+    }
     if (failures == 0) std::printf("All native grid tests passed.\n");
     return failures == 0 ? 0 : 1;
 }

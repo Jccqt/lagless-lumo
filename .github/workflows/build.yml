@@ -23,7 +23,7 @@ jobs:
         run: cmake --build build --config Release --parallel
 
       - name: Logic tests
-        run: ctest --test-dir build -C Release --verbose
+        run: ctest --test-dir build -C Release --verbose --parallel 4
 
       - name: Stretch analyzer check
         shell: pwsh

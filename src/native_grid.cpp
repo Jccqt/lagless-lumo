@@ -14,7 +14,10 @@ constexpr double kGamma = 2.2;
 
 constexpr int kLines = 48;            // lines measured along each axis
 constexpr int kTile = 32;             // pixels per measured piece of a line
-constexpr double kTileDetail = 1.5;   // mean |second difference| a piece needs, in levels
+// Mean |second difference| a piece needs, in levels: about one clear edge.
+// Capture noise alone gives about 1. Smooth areas fit any size, so counting
+// them would hide the right one.
+constexpr double kTileDetail = 4.0;
 constexpr size_t kMinTiles = 24;
 constexpr double kDipToReport = 2.0;
 constexpr double kDipToTrust = 3.0;
@@ -140,17 +143,22 @@ public:
         return best;
     }
 
-    // The best of the given sizes for one filter.
-    GridFit Fit(const std::vector<int>& sizes, StretchFilter filter, bool linearLight) const {
-        GridFit fit;
-        for (int low : sizes) {
-            const double error = Error(low, filter, linearLight);
-            if (fit.low == 0 || error < fit.error) {
-                fit.low = low;
-                fit.error = error;
+    // The candidate that stands out most, trying each filter. The lowest error
+    // alone would favour sizes near full size, which fit almost anything.
+    int BestSize() const {
+        int best = 0;
+        double bestDip = 0.0;
+        for (int low : Candidates(3)) {
+            for (int f = 0; f < kStretchFilterCount; ++f) {
+                const StretchFilter filter = static_cast<StretchFilter>(f);
+                const double dip = Dip({low, Error(low, filter, false), 0.0}, filter, false);
+                if (dip > bestDip) {
+                    bestDip = dip;
+                    best = low;
+                }
             }
         }
-        return fit;
+        return best;
     }
 
     // How far the fit stands out from nearby sizes with the same filter.
@@ -315,27 +323,28 @@ GridReport FindNativeGrid(const GrayImage& captured) {
     const AxisProbe across(captured, false), down(captured, true);
     if (across.TooFlat() || down.TooFlat()) return report;
 
-    const std::vector<int> widths = across.Candidates(3), heights = down.Candidates(3);
-    report.bestError = report.nextBestError = 1e9;
+    const int width = across.BestSize(), height = down.BestSize();
+    double errors[kStretchFilterCount];
+    report.bestError = 1e9;
     for (int f = 0; f < kStretchFilterCount; ++f) {
         const StretchFilter filter = static_cast<StretchFilter>(f);
-        double filterBest = 1e9;
+        errors[f] = 1e9;
         for (bool linearLight : {false, true}) {
-            const GridFit x = across.Fit(widths, filter, linearLight);
-            const GridFit y = down.Fit(heights, filter, linearLight);
+            const GridFit x{width, across.Error(width, filter, linearLight), 0.0};
+            const GridFit y{height, down.Error(height, filter, linearLight), 0.0};
             const double error = x.error + y.error;
-            filterBest = std::min(filterBest, error);
+            errors[f] = std::min(errors[f], error);
             if (error >= report.bestError) continue;
-            if (report.across.low != 0 && report.model.filter != filter) {
-                report.nextBestError = std::min(report.nextBestError, report.bestError);
-            }
             report.bestError = error;
             report.across = x;
             report.down = y;
-            report.model = {x.low, y.low, filter, linearLight};
+            report.model = {width, height, filter, linearLight};
         }
-        if (report.model.filter != filter) {
-            report.nextBestError = std::min(report.nextBestError, filterBest);
+    }
+    report.nextBestError = 1e9;
+    for (int f = 0; f < kStretchFilterCount; ++f) {
+        if (static_cast<StretchFilter>(f) != report.model.filter) {
+            report.nextBestError = std::min(report.nextBestError, errors[f]);
         }
     }
     const StretchModel& m = report.model;
