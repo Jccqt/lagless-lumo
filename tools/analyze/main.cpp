@@ -135,8 +135,11 @@ int Run(const std::vector<fs::path>& files, const fs::path& outDir) {
                     pattern.period == 0 ? "no repeat found"
                                         : ("repeats every " + std::to_string(pattern.period) +
                                            " pixels").c_str());
-        if (found) {
-            line += ", " + std::to_string(r.model.width) + "x" + std::to_string(r.model.height);
+        // Noise can hide a real size in one scene, but the same guess in many
+        // scenes still means something, so the summary counts guesses too.
+        if (r.verdict != GridVerdict::TooFlat) {
+            line += (found ? ", " : ", closest guess ") + std::to_string(r.model.width) + "x" +
+                    std::to_string(r.model.height);
         }
         ++summary[line];
 

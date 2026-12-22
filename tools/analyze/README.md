@@ -35,6 +35,11 @@ at full size should appear there while the game world stays dark.
 One screenshot proves little. Trust a size when most scenes of a game agree on it. Games with
 dynamic resolution can change size from scene to scene.
 
+A noisy card can hide the pattern. In a test with three times the usual noise, the tool guessed the
+right size but reported **no plain stretch found**. If the summary shows the same closest guess in
+most scenes, treat it as a lead worth checking. Guesses near 1031 lines mean nothing, because sizes
+close to 1080 fit almost any picture.
+
 ## Limits
 
 - It checks brightness only. NV12 and YUY2 store less color detail.
