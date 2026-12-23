@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 #include <vector>
 
 #include "../src/frame_gen_logic.h"
@@ -219,6 +220,218 @@ void TestReleaseAndReset() {
     CHECK(!pacer.Locked());
 }
 
+// ---- Even timing -------------------------------------------------------------
+
+// The rhythm of a 17-second Digimon Story Time Stranger recording (Switch 1,
+// December 2026), one character per 60 Hz capture. Only the timing is kept:
+// N a new picture, u only a small part changed, . a repeat.
+const char kRecordedRhythm[] =
+    "NN.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.NuN.N.N.N.N.N.N.N.N.N"
+    ".N.N.N.N.N.N.N.N.N.N.N.N.uuuuuuN.N.N.N.NuN.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N..N."
+    "N.N..N.NuNuuNuN.N.N.uN.N.N.N.N..N.N.N.N.N.N..N.N.N.N.N.N..N.N.N.N.N.N.N.N..NN.N."
+    "N.N.N..N.N..N.N.N..N.N.N..N.N.N..N.N.N..N.N.N..N.N.N.N..N.N.N..N.N..N.N.N.N.N.N."
+    "N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N..N.N.N.N.N.N.N.N.N.N.N.NN.N.N.N.N..N.N"
+    ".N.N.N.N..N.NuNuNuNuuNuNuN.N.N.N.N.N..N.N.N.N.N.N.N.N.N.N.N..N.N.N.N.N.N..N.N.N."
+    "N.N.N.N..N.N.N.N.N..N..N.N..N..N.N..N..N.N..N..N.N..N..N.N..N..N.N..N.N..N..N.N."
+    ".N.N..N..N.N..N..N.N.N.N.N.N.N.N.N.N..N.N.N.N.N.NuNuNuNuNNNuuuuuuN.N..N..NN.uuuu"
+    "uuN.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.NN..N.N.NN.N.N.N...............N......N.N."
+    "N.N..N.N.N.N.NuuNuN.NuN.N..N.N.N.N..N.N.N.N..N.N.N.N..N.N.N.N..N.N.N..N.N.N..N.N"
+    ".N.N..N.N.N..N.N.N..N.N.N.N..N.N.N.N.N.NuN..N.N.N.N.N..N.N.N..N.N..N..N..N..N..N"
+    "..N.N..N..N..N..N..NuuN.N..N.uN..N..N.N..N..N..N..N..N.N..N..N..N..N.N.uN..N.NuN"
+    "NuNuNuNuNuuNuNuN.N.N.N.N.N..N.N.N.N.N.N.N.N.N.N.N.N";
+
+LumaDiff DiffFor(char c) {
+    LumaDiff d;
+    d.valid = true;
+    if (c == 'N') {
+        d.mean = 10.0;
+        d.changedFraction = 0.5;
+    } else if (c == 'u') {
+        d.mean = 0.5;
+        d.changedFraction = 0.05;
+    }
+    return d;
+}
+
+struct Result {
+    int pictures = 0;   // the game's new pictures
+    int inBetween = 0;  // in-between frames made
+    int useful = 0;     // of those, the real frame got its slot right after
+    int skipped = 0;    // of those, another picture came first and took it
+};
+
+bool AskIsNew(SmoothPacer&, const LumaDiff& d) { return !IsRepeat(d); }
+bool AskIsNew(EvenPacer& pacer, const LumaDiff& d) { return pacer.IsNew(d); }
+
+// Plays a rhythm the way the render loop does. slotMs: time between captures.
+// jitterMs: how far each arrival may be off, either way.
+template <typename Pacer>
+Result Play(Pacer& pacer, const std::string& rhythm, double slotMs = kSlot, double jitterMs = 0.0) {
+    Result r;
+    unsigned seed = 5;
+    for (size_t i = 0; i < rhythm.size(); ++i) {
+        seed = seed * 1103515245u + 12345u;
+        const double jitter = jitterMs * (static_cast<double>((seed >> 16) & 1023u) / 511.5 - 1.0);
+        const LumaDiff diff = DiffFor(rhythm[i]);
+        const bool wasHolding = pacer.Holding();
+        const bool isNew = AskIsNew(pacer, diff);
+        const SmoothAction action = pacer.OnCapture(isNew, false, slotMs * i + jitter);
+        if (rhythm[i] == 'N') ++r.pictures;
+        if (wasHolding) ++(isNew ? r.skipped : r.useful);
+        if (action == SmoothAction::ShowInBetween) {
+            ++r.inBetween;
+            CHECK(isNew && pacer.Holding());
+        } else {
+            CHECK(!pacer.Holding());  // a real frame never waits a second capture
+        }
+    }
+    return r;
+}
+
+std::string Repeat(const std::string& part, size_t length) {
+    std::string s;
+    while (s.size() < length) s += part;
+    s.resize(length);
+    return s;
+}
+
+void TestEvenTimingOnRecordedRhythm() {
+    SmoothPacer steady;
+    EvenPacer even, jittery;
+    const Result before = Play(steady, kRecordedRhythm);
+    const Result after = Play(even, kRecordedRhythm);
+    const Result shaky = Play(jittery, kRecordedRhythm, kSlot, 4.0);
+    std::printf("Recorded rhythm, %d pictures. Steady timing: %d useful in-between frames, %d "
+                "skipped real frames. Even timing: %d and %d. Even timing with 4 ms of jitter: %d "
+                "and %d.\n",
+                after.pictures, before.useful, before.skipped, after.useful, after.skipped,
+                shaky.useful, shaky.skipped);
+    CHECK(after.pictures > 400);
+    CHECK(after.useful * 100 >= after.pictures * 85);
+    CHECK(after.useful * 10 >= before.useful * 15);
+    CHECK(after.skipped <= 10);
+    CHECK(shaky.useful * 100 >= shaky.pictures * 85);
+}
+
+void TestEvenTimingCovers20To30() {
+    for (const char* part : {"N.", "N..", "N.N..", "N..N..N."}) {
+        EvenPacer pacer;
+        const Result r = Play(pacer, Repeat(part, 600));
+        CHECK(r.useful >= r.pictures - 4);  // the first few teach it the pace
+        CHECK(r.skipped == 0);
+    }
+}
+
+void TestEvenTimingLeavesFasterGamesAlone() {
+    for (const char* part : {"N", "NN.", "NNN.", "NNNN.", "NNNNNNNNN.", "N..N"}) {
+        EvenPacer pacer;
+        CHECK(Play(pacer, Repeat(part, 600)).inBetween == 0);
+    }
+    // 60 fps dropping 15% of its frames at random can look like 30 for a
+    // moment. Over many runs, fewer than 1 real frame in 500 gives way.
+    int skipped = 0, pictures = 0;
+    for (unsigned run = 1; run <= 20; ++run) {
+        std::string drops;
+        unsigned seed = run * 7919u;
+        for (int i = 0; i < 3000; ++i) {
+            seed = seed * 1103515245u + 12345u;
+            drops += (seed >> 16) % 100 < 15 ? '.' : 'N';
+        }
+        EvenPacer pacer;
+        const Result r = Play(pacer, drops);
+        skipped += r.skipped;
+        pictures += r.pictures;
+    }
+    std::printf("60 fps with 15%% random drops: %d of %d real frames gave way.\n", skipped, pictures);
+    CHECK(skipped * 500 < pictures);
+}
+
+void TestEvenTimingLeavesSlowerGamesAlone() {
+    EvenPacer pacer;
+    CHECK(Play(pacer, Repeat("N...", 600)).inBetween == 0);  // 15 fps: too far apart to guess
+}
+
+void TestEvenTimingNeedsASixtyHzCard() {
+    EvenPacer at120, at30, slowAt30;
+    CHECK(Play(at120, Repeat("N...", 600), kSlot / 2).inBetween == 0);
+    CHECK(Play(at30, Repeat("N", 300), kSlot * 2).inBetween == 0);
+    CHECK(Play(slowAt30, Repeat("N.", 300), kSlot * 2).inBetween == 0);
+}
+
+void TestEvenTimingSwitchesWithTheGame() {
+    // 30 fps, then 60, then 30 again. At most two real frames give way at
+    // the change, and 60 fps is never held.
+    EvenPacer pacer;
+    const Result r = Play(pacer, Repeat("N.", 120) + Repeat("N", 120) + Repeat("N.", 120));
+    CHECK(r.skipped <= 2);
+    CHECK(r.useful >= 110 && r.inBetween <= 120);
+}
+
+void TestEvenTimingIgnoresAnAnimatedIcon() {
+    // A 30 fps world with an icon that moves in every capture.
+    EvenPacer even;
+    SmoothPacer steady;
+    const std::string rhythm = Repeat("Nu", 600);
+    CHECK(Play(even, rhythm).useful >= 290);
+    CHECK(Play(steady, rhythm).inBetween == 0);
+    // Only the icon moves, 60 times a second: soon it counts as the picture.
+    EvenPacer pacer;
+    Play(pacer, "N");
+    int isNew = 0;
+    for (int i = 0; i < 20; ++i) isNew += pacer.IsNew(DiffFor('u')) ? 0 : 1;
+    CHECK(isNew <= 7);
+}
+
+void TestEvenTimingShowsCutsAndStallsAtOnce() {
+    EvenPacer pacer;
+    Play(pacer, Repeat("N.", 20));
+    CHECK(pacer.Locked());
+    CHECK(pacer.OnCapture(true, true, kSlot * 20) == SmoothAction::ShowCapture);
+    CHECK(!pacer.Holding());
+    pacer.OnCapture(false, false, kSlot * 21);
+    CHECK(pacer.OnCapture(true, false, kSlot * 22) == SmoothAction::ShowInBetween);
+    CHECK(pacer.Holding() && std::fabs(pacer.HeldSinceMs() - kSlot * 22) < 1e-9);
+    // Another new picture before the slot: it shows, and nothing waits.
+    CHECK(pacer.OnCapture(true, false, kSlot * 23) == SmoothAction::ShowCapture);
+    CHECK(!pacer.Holding());
+    // Nothing new for half a second: shown at once, then it learns again.
+    CHECK(pacer.OnCapture(true, false, kSlot * 53) == SmoothAction::ShowCapture);
+    CHECK(!pacer.Locked());
+}
+
+void TestEvenTimingTellsTurnsFromCuts() {
+    const auto change = [](double mean, double fraction) {
+        LumaDiff d;
+        d.valid = true;
+        d.mean = mean;
+        d.changedFraction = fraction;
+        return d;
+    };
+    EvenPacer pacer;
+    // Calm play, then a cut: it stands out.
+    for (int i = 0; i < 5; ++i) CHECK(pacer.IsNew(change(12.0, 0.4)) && !pacer.IsCut());
+    CHECK(pacer.IsNew(change(60.0, 0.95)) && pacer.IsCut());
+    // Calm play, then a turn that speeds up past the cut limit and stays there.
+    pacer.Reset();
+    for (double mean : {12.0, 20.0, 31.0, 41.0, 47.0, 54.0, 46.0, 42.0, 40.0}) {
+        CHECK(pacer.IsNew(change(mean, 0.75)) && !pacer.IsCut());
+    }
+    // The first picture of all, and a repeat, are not cuts.
+    pacer.Reset();
+    CHECK(pacer.IsNew(LumaDiff{}) && !pacer.IsCut());
+    CHECK(!pacer.IsNew(change(0.0, 0.0)) && !pacer.IsCut());
+}
+
+void TestEvenTimingReleaseAndReset() {
+    EvenPacer pacer;
+    Play(pacer, Repeat("N.", 20));
+    CHECK(pacer.OnCapture(true, false, kSlot * 20) == SmoothAction::ShowInBetween);
+    pacer.Release();
+    CHECK(!pacer.Holding() && pacer.Locked());
+    pacer.Reset();
+    CHECK(!pacer.Locked());
+}
+
 }  // namespace
 
 // A picture with detail at every scale: smooth blobs (13-pixel cells, so no
@@ -321,6 +534,16 @@ int main() {
     TestSceneCutShowsAtOnce();
     TestStallShowsAtOnce();
     TestReleaseAndReset();
+    TestEvenTimingOnRecordedRhythm();
+    TestEvenTimingCovers20To30();
+    TestEvenTimingLeavesFasterGamesAlone();
+    TestEvenTimingLeavesSlowerGamesAlone();
+    TestEvenTimingNeedsASixtyHzCard();
+    TestEvenTimingSwitchesWithTheGame();
+    TestEvenTimingIgnoresAnAnimatedIcon();
+    TestEvenTimingShowsCutsAndStallsAtOnce();
+    TestEvenTimingTellsTurnsFromCuts();
+    TestEvenTimingReleaseAndReset();
     TestStretchDetection();
     TestStretchTrackerNeedsAMajority();
     if (failures) {

@@ -98,6 +98,7 @@ Options given here override them for this run only.
   --smooth                Start with Smooth mode on (in-between frames for 30 fps games).
   --smooth-look <l>       clean or fluid: how Smooth mode shows what it can't follow. Default clean.
   --smooth-motion <m>     precise or blocks: precise also follows per-pixel motion where it checks out. Default precise.
+  --smooth-timing <t>     steady or even: even also smooths games that don't hold a steady 30 fps. Default steady.
   --restore               Start with Restore on (undoes the console stretching a 720p game).
   --self-test             Test the upscaler and Smooth mode on made-up pictures, then exit.
   --help                  Show this help.
@@ -208,6 +209,16 @@ bool ParseOptions(Options& o, std::wstring& error) {
                     o.smoothPrecise = motion == L"precise";
                 } else {
                     error = L"Unknown Smooth mode motion: " + motion + L" (use precise or blocks)";
+                    ok = false;
+                }
+            }
+        } else if (arg == L"--smooth-timing") {
+            if (const wchar_t* v = needValue(i)) {
+                const std::wstring timing = v;
+                if (timing == L"steady" || timing == L"even") {
+                    o.smoothEven = timing == L"even";
+                } else {
+                    error = L"Unknown Smooth mode timing: " + timing + L" (use steady or even)";
                     ok = false;
                 }
             }

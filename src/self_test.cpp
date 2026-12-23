@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "compiled_shaders.h"
 #include "frame_gen.h"
 #include "log.h"
 #include "renderer.h"
@@ -628,6 +629,11 @@ int RunSelfTest() {
     }
     TestRestore(device.Get(), context.Get(), vs.Get());
     TestFsr1(device.Get(), context.Get(), vs.Get(), sampler.Get());
+    if (kCompiledShaderCount > 0) {  // 0 when the build could not compile them
+        Expect(ShadersCompiledFromSource() == 0,
+               L"Shaders: all come ready-made, so turning a feature on never makes the picture "
+               L"wait for them");
+    }
 
     report += failures ? L"Self-test FAILED.\n" : L"Self-test passed.\n";
     ConsolePrint(report);

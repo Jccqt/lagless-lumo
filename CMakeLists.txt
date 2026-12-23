@@ -41,6 +41,47 @@ add_custom_command(
     COMMENT "Building the shader sources into the app"
     VERBATIM)
 
+# The shaders are also compiled now, by a small tool that runs during the
+# build. Otherwise the live picture would freeze for about 14 seconds the
+# first time Smooth mode is turned on. Turn this off if the build can't run
+# the programs it makes; the app then compiles the shaders itself.
+if(CMAKE_CROSSCOMPILING)
+    set(LUMO_PRECOMPILE_DEFAULT OFF)
+else()
+    set(LUMO_PRECOMPILE_DEFAULT ON)
+endif()
+option(LUMO_PRECOMPILE_SHADERS "Compile the shaders while building" ${LUMO_PRECOMPILE_DEFAULT})
+if(LUMO_PRECOMPILE_SHADERS)
+    add_executable(LumoShaderCompiler
+        tools/compile_shaders/main.cpp
+        src/compiled_shaders.h
+        src/no_compiled_shaders.cpp
+        src/shader_compile.cpp
+        src/shader_compile.h
+        ${LUMO_EMBEDDED_CPP}
+    )
+    target_include_directories(LumoShaderCompiler PRIVATE src)
+    target_compile_definitions(LumoShaderCompiler PRIVATE
+        UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+    if(MSVC)
+        target_compile_options(LumoShaderCompiler PRIVATE /W4 /permissive- /utf-8)
+    else()
+        target_link_options(LumoShaderCompiler PRIVATE -static)
+    endif()
+    target_link_libraries(LumoShaderCompiler PRIVATE d3dcompiler)
+
+    set(LUMO_COMPILED_CPP ${CMAKE_CURRENT_BINARY_DIR}/generated/compiled_shaders.cpp)
+    add_custom_command(
+        OUTPUT ${LUMO_COMPILED_CPP}
+        COMMAND LumoShaderCompiler compiled_shaders.cpp
+        DEPENDS LumoShaderCompiler
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/generated
+        COMMENT "Compiling the shaders"
+        VERBATIM)
+else()
+    set(LUMO_COMPILED_CPP src/no_compiled_shaders.cpp)
+endif()
+
 add_executable(LaglessLumo WIN32
     src/main.cpp
     src/app.cpp
@@ -49,6 +90,7 @@ add_executable(LaglessLumo WIN32
     src/audio_passthrough.h
     src/crash_report.cpp
     src/crash_report.h
+    src/compiled_shaders.h
     src/device_info.cpp
     src/device_info.h
     src/embedded_files.h
@@ -88,6 +130,7 @@ add_executable(LaglessLumo WIN32
     src/video_capture.cpp
     src/video_capture.h
     ${LUMO_EMBEDDED_CPP}
+    ${LUMO_COMPILED_CPP}
 )
 target_include_directories(LaglessLumo PRIVATE src)
 
