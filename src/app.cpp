@@ -736,7 +736,7 @@ void App::RenderLoop() {
                         const bool wasHolding = pacerHolding();
                         const double arrivalMs = static_cast<double>(frame.arrivalQpc) * toMs;
                         const SmoothAction action =
-                            evenTiming ? evenPacer.OnCapture(isNew, IsSceneCut(diff), arrivalMs)
+                            evenTiming ? evenPacer.OnCapture(isNew, evenPacer.IsCut(), arrivalMs)
                                        : steadyPacer.OnCapture(isNew, IsSceneCut(diff), arrivalMs);
                         bool inBetween = false;
                         if (isNew) {

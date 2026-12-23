@@ -399,6 +399,29 @@ void TestEvenTimingShowsCutsAndStallsAtOnce() {
     CHECK(!pacer.Locked());
 }
 
+void TestEvenTimingTellsTurnsFromCuts() {
+    const auto change = [](double mean, double fraction) {
+        LumaDiff d;
+        d.valid = true;
+        d.mean = mean;
+        d.changedFraction = fraction;
+        return d;
+    };
+    EvenPacer pacer;
+    // Calm play, then a cut: it stands out.
+    for (int i = 0; i < 5; ++i) CHECK(pacer.IsNew(change(12.0, 0.4)) && !pacer.IsCut());
+    CHECK(pacer.IsNew(change(60.0, 0.95)) && pacer.IsCut());
+    // Calm play, then a turn that speeds up past the cut limit and stays there.
+    pacer.Reset();
+    for (double mean : {12.0, 20.0, 31.0, 41.0, 47.0, 54.0, 46.0, 42.0, 40.0}) {
+        CHECK(pacer.IsNew(change(mean, 0.75)) && !pacer.IsCut());
+    }
+    // The first picture of all, and a repeat, are not cuts.
+    pacer.Reset();
+    CHECK(pacer.IsNew(LumaDiff{}) && !pacer.IsCut());
+    CHECK(!pacer.IsNew(change(0.0, 0.0)) && !pacer.IsCut());
+}
+
 void TestEvenTimingReleaseAndReset() {
     EvenPacer pacer;
     Play(pacer, Repeat("N.", 20));
@@ -519,6 +542,7 @@ int main() {
     TestEvenTimingSwitchesWithTheGame();
     TestEvenTimingIgnoresAnAnimatedIcon();
     TestEvenTimingShowsCutsAndStallsAtOnce();
+    TestEvenTimingTellsTurnsFromCuts();
     TestEvenTimingReleaseAndReset();
     TestStretchDetection();
     TestStretchTrackerNeedsAMajority();

@@ -231,6 +231,17 @@ bool EvenPacer::IsNew(const LumaDiff& diff) {
     const bool isNew = !IsRepeat(diff) && !small;
     recentChange_[nextRecent_] = isNew && diff.valid ? diff.changedFraction : 0.0;
     nextRecent_ = (nextRecent_ + 1) % kRecent;
+
+    double meanPeak = 0.0;
+    for (double mean : recentMean_) meanPeak = std::max(meanPeak, mean);
+    // Turns in recorded gameplay stayed within 0.7 to 1.3 times the pictures
+    // before them. If a cut slips through, the shader still shows the newer
+    // real frame wherever it can't match the two.
+    cut_ = isNew && IsSceneCut(diff) && diff.mean > 1.6 * meanPeak;
+    if (isNew && diff.valid) {
+        recentMean_[nextMean_] = diff.mean;
+        nextMean_ = (nextMean_ + 1) % kRecentNew;
+    }
     return isNew;
 }
 

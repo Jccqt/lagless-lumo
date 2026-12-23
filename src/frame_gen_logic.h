@@ -146,6 +146,10 @@ public:
     // animated icon over a 30 fps world): it still reaches the screen, but
     // it isn't the game's next picture.
     bool IsNew(const LumaDiff& diff);
+    // Whether the frame last given to IsNew is a scene cut. A fast camera turn
+    // can change as much of the picture as a cut does, but so did the pictures
+    // just before it. A cut stands out from them.
+    bool IsCut() const { return cut_; }
 
     // As in SmoothPacer.
     SmoothAction OnCapture(bool isNew, bool sceneCut, double arrivalMs);
@@ -168,6 +172,10 @@ private:
     static constexpr int kRecent = 7;
     double recentChange_[kRecent] = {};  // how much of the picture each new capture changed
     int nextRecent_ = 0;
+    static constexpr int kRecentNew = 3;
+    double recentMean_[kRecentNew] = {};  // average change of the last new pictures, in levels
+    int nextMean_ = 0;
+    bool cut_ = false;
     uint32_t history_ = 0;  // bit 0 is the newest capture; 1 = new picture
     int goodGaps_ = 0;      // in a row, up to kGapsToLock
     bool locked_ = false;
