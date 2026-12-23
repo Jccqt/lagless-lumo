@@ -98,6 +98,20 @@ Replaying that rhythm through a copy of `SmoothPacer` is a **simulation**. It ad
 for 244 of the 486 pictures, or 50%, and stays locked for 56% of captures. The same copy adds one for 503
 of 506 pictures from a perfectly steady 30 fps source. In the least steady second it adds none.
 
+[Pull request 12](https://github.com/Jccqt/lagless-lumo/pull/12) adds a second pacer, `EvenPacer`, as an
+option that is off by default. It accepts gaps of two or three captures and ignores small changes over
+a repeated picture. This is also a **simulation**, using the recording's arrival times and scene cuts:
+
+| Same 445 pictures, small changes ignored | `SmoothPacer` | `EvenPacer` |
+| --- | ---: | ---: |
+| Pictures with a useful in-between frame | 258 (58%) | 401 (90%) |
+| Real frames skipped because the next came early | 4 | 8 |
+
+A real frame still waits one capture at most. The in-between frame stays halfway, which splits a
+three-capture jump into two equal steps. The ideal position there would be two thirds. A 60 fps
+source that drops frames at random can pass for 30 fps briefly: 0.06% of real frames are skipped at
+15% drops and 1.4% at 35%. Picture quality, GPU cost and delay on real hardware are not tested yet.
+
 ### Permanent regression cases
 
 - **Digimon Story Time Stranger.** A player reported mixed glitches with Smooth and Restore
@@ -560,7 +574,7 @@ that distinguish the source from Lumo.
 
 ### Phase 2 · Adaptive frame pacing and cadence detection
 
-**Planned.** Depends on Phase 1. Work in [capture](src/video_capture.cpp),
+**In progress** in [pull request 12](https://github.com/Jccqt/lagless-lumo/pull/12). Work in [capture](src/video_capture.cpp),
 [pacer](src/frame_gen_logic.cpp), [render loop](src/app.cpp) and [logic tests](tests/frame_gen_logic_test.cpp).
 
 - [ ] Carry source timestamps through capture. Track tile changes, noise and independently
@@ -734,5 +748,5 @@ for reverting them. If a target changes, preserve the original and explain the e
 | --- | --- | --- |
 | 0 | Source review at `02aacfc` and [synthetic timing predictions](#scheduling-experiment). The capture card and `nvofapi64.dll` are present on the reference PC. No instrumented gameplay results yet. | Collect screenshots and baseline traces for both games. Run an optical flow capability check. |
 | 1 | [Synthetic recovery results](#what-the-simulation-shows) from a one-off script that is not in the repository. The analyzer in [pull request 11](https://github.com/Jccqt/lagless-lumo/pull/11) reproduces the size search, recovery and HUD results on synthetic images. The multi-frame rows are not reproduced. [Real Final Fantasy Resonance captures](#first-real-captures-final-fantasy-resonance) show two bilinear stretches that the analyzer missed. [Digimon Story Time Stranger](#first-real-captures-digimon-story-time-stranger) is 720p but does not fit a plain filter. | Add two-stretch support and a "size known, filter not plain" verdict. Test a native 1080p game. |
-| 2 | [Real recording](#pacing-in-a-real-recording): pictures often stay for three captures, and a simulated replay gets an in-between frame for half of them. | Turn the rhythm into a logic test and build timestamp pacing against it. |
+| 2 | [Real recording](#pacing-in-a-real-recording): pictures often stay for three captures, and a simulated replay gets an in-between frame for half of them. In simulation, the even timing option in [pull request 12](https://github.com/Jccqt/lagless-lumo/pull/12) raises that to 90%. | Compare both timings live with Digimon, and record delay and GPU time. |
 | Order | Exact recovery moved ahead of motion work and temporal super-resolution moved after the learned models. The simulation favors the first and shows the second depends on accurate motion. | One of two real games fits exact recovery. The recording shows that pacing helps whichever upscaler is used. |
