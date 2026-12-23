@@ -1,0 +1,269 @@
+// Tests for the stretch analyzer's math on made-up pictures with a known
+// answer. The enlargement here is written separately from the one being
+// tested, so a mistake in one can't hide in the other.
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "../src/native_grid.h"
+
+using namespace lumo;
+
+namespace {
+
+int failures = 0;
+
+void Check(bool ok, const char* what, int line) {
+    if (!ok) {
+        std::printf("FAIL line %d: %s\n", line, what);
+        ++failures;
+    }
+}
+#define CHECK(x) Check((x), #x, __LINE__)
+
+constexpr int kWidth = 960, kHeight = 1080;
+
+// A made-up scene: tilted boxes, thin lines, ripples and a soft backdrop.
+class Scene {
+public:
+    Scene() {
+        std::mt19937 rng(20261222);
+        auto random = [&] { return static_cast<double>(rng()) / 4294967296.0; };
+        for (int i = 0; i < 150; ++i) {
+            const bool line = i >= 80;
+            const double angle = random() * 3.14159;
+            shapes_.push_back({random(), random(), line ? 0.05 + 0.2 * random() : 0.01 + 0.06 * random(),
+                               line ? 0.0008 + 0.002 * random() : 0.01 + 0.06 * random(),
+                               std::cos(angle), std::sin(angle), 25.0 + 205.0 * random()});
+        }
+    }
+    double At(double x, double y) const {
+        double v = 110 + 40 * std::sin(5 * x + 3 * y);
+        if (x > 0.5) v += 14 * std::sin(6.28318 * (90 * x + 50 * y));
+        if (y > 0.6) v += 12 * std::sin(6.28318 * (120 * y - 40 * x));
+        for (const Shape& s : shapes_) {
+            const double u = (x - s.x) * s.c + (y - s.y) * s.s, w = (y - s.y) * s.c - (x - s.x) * s.s;
+            if (std::fabs(u) < s.halfLength && std::fabs(w) < s.halfWidth) v = s.level;
+        }
+        return v;
+    }
+
+private:
+    struct Shape {
+        double x, y, halfLength, halfWidth, c, s, level;
+    };
+    std::vector<Shape> shapes_;
+};
+
+GrayImage Draw(int width, int height, int samples = 1) {
+    static const Scene scene;
+    GrayImage out(width, height);
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            double sum = 0.0;
+            for (int j = 0; j < samples; ++j) {
+                for (int i = 0; i < samples; ++i) {
+                    sum += scene.At((x + (i + 0.5) / samples) / width, (y + (j + 0.5) / samples) / height);
+                }
+            }
+            out.At(x, y) = static_cast<float>(sum / (samples * samples));
+        }
+    }
+    return out;
+}
+
+double Kernel(StretchFilter f, double x) {
+    x = std::fabs(x);
+    if (f == StretchFilter::Bilinear) return x < 1 ? 1 - x : 0;
+    if (f == StretchFilter::Lanczos3) {
+        if (x < 1e-9) return 1;
+        const double p = 3.14159265358979 * x;
+        return x < 3 ? 3 * std::sin(p) * std::sin(p / 3) / (p * p) : 0;
+    }
+    if (f == StretchFilter::CatmullRom) {
+        return x < 1 ? 1.5 * x * x * x - 2.5 * x * x + 1 : x < 2 ? -0.5 * x * x * x + 2.5 * x * x - 4 * x + 2 : 0;
+    }
+    return x < 1 ? (7 * x * x * x - 12 * x * x + 16.0 / 3) / 6
+                 : x < 2 ? (-7.0 / 3 * x * x * x + 12 * x * x - 20 * x + 32.0 / 3) / 6 : 0;
+}
+
+// What the console does: enlarge, one axis after the other.
+GrayImage Console(const GrayImage& in, StretchFilter f, bool linear = false) {
+    auto to = [&](double v) { return linear ? std::pow(v / 255, 2.2) : v; };
+    auto from = [&](double v) { return linear ? 255 * std::pow(std::max(v, 0.0), 1 / 2.2) : v; };
+    std::vector<double> mid(static_cast<size_t>(kWidth) * in.height);
+    for (int x = 0; x < kWidth; ++x) {
+        const double c = (x + 0.5) * in.width / kWidth - 0.5;
+        for (int y = 0; y < in.height; ++y) {
+            double sum = 0, total = 0;
+            for (int j = static_cast<int>(c) - 4; j <= static_cast<int>(c) + 5; ++j) {
+                const double w = Kernel(f, c - j);
+                sum += w * to(in.At(std::clamp(j, 0, in.width - 1), y));
+                total += w;
+            }
+            mid[static_cast<size_t>(y) * kWidth + x] = sum / total;
+        }
+    }
+    GrayImage out(kWidth, kHeight);
+    for (int y = 0; y < kHeight; ++y) {
+        const double c = (y + 0.5) * in.height / kHeight - 0.5;
+        for (int x = 0; x < kWidth; ++x) {
+            double sum = 0, total = 0;
+            for (int j = static_cast<int>(c) - 4; j <= static_cast<int>(c) + 5; ++j) {
+                const double w = Kernel(f, c - j);
+                sum += w * mid[static_cast<size_t>(std::clamp(j, 0, in.height - 1)) * kWidth + x];
+                total += w;
+            }
+            out.At(x, y) = static_cast<float>(from(sum / total));
+        }
+    }
+    return out;
+}
+
+// What the card adds: a little noise, then rounding to whole levels.
+GrayImage Capture(GrayImage image, double noise = 0.5) {
+    std::mt19937 rng(7);
+    for (float& v : image.values) {
+        const double a = (rng() + 1.0) / 4294967297.0, b = rng() / 4294967296.0;
+        const double n = std::sqrt(-2 * std::log(a)) * std::cos(6.28318530718 * b);
+        v = static_cast<float>(std::clamp(std::round(v + noise * n), 0.0, 255.0));
+    }
+    return image;
+}
+
+double Psnr(const GrayImage& a, const GrayImage& b) {
+    double sum = 0.0;
+    for (size_t i = 0; i < a.values.size(); ++i) {
+        const double d = a.values[i] - b.values[i];
+        sum += d * d;
+    }
+    return 10 * std::log10(255.0 * 255.0 / std::max(sum / a.values.size(), 1e-12));
+}
+
+void Print(const char* name, const GridReport& r) {
+    std::printf("%-26s %-27s %4dx%-4d %-11s %-6s error %.2f/%.2f dip %.1f/%.1f next %.2f\n", name,
+                GridVerdictName(r.verdict), r.model.width, r.model.height,
+                StretchFilterName(r.model.filter), r.model.linearLight ? "linear" : "", r.across.error,
+                r.down.error, r.across.dip, r.down.dip, r.nextBestError);
+}
+
+void TestFindsAndRecovers(bool bilinear) {
+    struct Case {
+        const char* name;
+        int height;
+        StretchFilter filter;
+        bool linear;
+    };
+    const Case cases[] = {
+        {"720 bilinear", 720, StretchFilter::Bilinear, false},
+        {"774 bilinear", 774, StretchFilter::Bilinear, false},
+        {"810 bilinear", 810, StretchFilter::Bilinear, false},
+        {"900 bilinear", 900, StretchFilter::Bilinear, false},
+        {"720 Catmull-Rom", 720, StretchFilter::CatmullRom, false},
+        {"900 Catmull-Rom", 900, StretchFilter::CatmullRom, false},
+        {"720 Mitchell", 720, StretchFilter::Mitchell, false},
+        {"720 Lanczos-3", 720, StretchFilter::Lanczos3, false},
+        {"720 bilinear linear light", 720, StretchFilter::Bilinear, true},
+    };
+    for (const Case& c : cases) {
+        if ((c.filter == StretchFilter::Bilinear && !c.linear) != bilinear) continue;
+        const GrayImage drawn = Draw(c.height * kWidth / kHeight, c.height);
+        const GrayImage captured = Capture(Console(drawn, c.filter, c.linear));
+        const GridReport r = FindNativeGrid(captured);
+        Print(c.name, r);
+        CHECK(r.verdict == GridVerdict::Recoverable);
+        CHECK(r.model.width == drawn.width && r.model.height == drawn.height);
+        CHECK(r.model.filter == c.filter && r.model.linearLight == c.linear);
+        if (r.model.width != drawn.width || r.model.height != drawn.height) continue;
+        const double psnr = Psnr(RecoverImage(captured, r.model), drawn);
+        std::printf("%-26s recovered at %.1f dB\n", "", psnr);
+        CHECK(psnr >= 45.0);
+    }
+}
+
+void TestNativeIsNotStretched() {
+    for (int samples : {1, 3}) {
+        const GridReport r = FindNativeGrid(Capture(Draw(kWidth, kHeight, samples)));
+        Print(samples == 1 ? "native, jagged" : "native, smooth", r);
+        CHECK(r.verdict == GridVerdict::NotFound);
+    }
+}
+
+void TestFlatPicture() {
+    GrayImage dark(kWidth, kHeight);
+    std::fill(dark.values.begin(), dark.values.end(), 16.0f);
+    CHECK(FindNativeGrid(dark).verdict == GridVerdict::TooFlat);
+}
+
+void TestNoiseAndWrongFilter() {
+    const GrayImage drawn = Draw(640, 720);
+    const GrayImage clean = Console(drawn, StretchFilter::Bilinear);
+    const GridReport noisy = FindNativeGrid(Capture(clean, 1.5));
+    Print("720 bilinear, more noise", noisy);
+    CHECK(noisy.model.width == 640 && noisy.model.height == 720);
+
+    const GrayImage captured = Capture(clean);
+    const double right = Psnr(RecoverImage(captured, {640, 720, StretchFilter::Bilinear, false}), drawn);
+    const double wrong = Psnr(RecoverImage(captured, {640, 720, StretchFilter::CatmullRom, false}), drawn);
+    std::printf("right filter %.1f dB, wrong filter %.1f dB\n", right, wrong);
+    CHECK(right > wrong + 6.0);
+}
+
+// A HUD drawn at full size over an enlarged world must not hide the
+// world's size, and must stand out in the leftover error.
+void TestHud() {
+    GrayImage picture = Console(Draw(640, 720), StretchFilter::Bilinear);
+    auto inHud = [](int x, int y) { return y >= 900 && y < 1040 && x >= 60 && x < 700; };
+    for (int y = 0; y < kHeight; ++y) {
+        for (int x = 0; x < kWidth; ++x) {
+            if (inHud(x, y)) picture.At(x, y) = (x * 7 + y * 3) % 11 < 4 ? 235.0f : 30.0f;
+        }
+    }
+    const GrayImage captured = Capture(picture);
+    const GridReport r = FindNativeGrid(captured);
+    Print("720 bilinear with a HUD", r);
+    CHECK(r.verdict == GridVerdict::Recoverable);
+    CHECK(r.model.width == 640 && r.model.height == 720);
+    if (r.model.width == 0) return;
+
+    const GrayImage again = EnlargeImage(RecoverImage(captured, r.model), r.model, kWidth, kHeight);
+    double hud = 0, world = 0;
+    int hudCount = 0, worldCount = 0;
+    for (int y = 0; y < kHeight; ++y) {
+        for (int x = 0; x < kWidth; ++x) {
+            const double e = std::fabs(captured.At(x, y) - again.At(x, y));
+            if (inHud(x, y)) hud += e, ++hudCount;
+            else if (y < 860) world += e, ++worldCount;
+        }
+    }
+    std::printf("leftover error: HUD %.2f, world %.2f levels\n", hud / hudCount, world / worldCount);
+    CHECK(hud / hudCount > 10.0 * (world / worldCount));
+}
+
+}  // namespace
+
+// Runs every group, or only the one named, so ctest can run them side by side.
+int main(int argc, char** argv) {
+    const std::string only = argc > 1 ? argv[1] : "";
+    int ran = 0;
+    auto group = [&](const char* name) { return (only.empty() || only == name) && ++ran > 0; };
+    if (group("bilinear")) TestFindsAndRecovers(true);
+    if (group("filters")) TestFindsAndRecovers(false);
+    if (group("native")) {
+        TestNativeIsNotStretched();
+        TestFlatPicture();
+    }
+    if (group("overlay")) {
+        TestNoiseAndWrongFilter();
+        TestHud();
+    }
+    if (ran == 0) {
+        std::printf("Unknown test group: %s\n", only.c_str());
+        return 2;
+    }
+    if (failures == 0) std::printf("All native grid tests passed.\n");
+    return failures == 0 ? 0 : 1;
+}
