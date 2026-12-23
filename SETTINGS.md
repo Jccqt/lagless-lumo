@@ -59,6 +59,7 @@ twice.
 | [Smooth mode](#smooth-mode) | Off | | Labs | `SmoothMode` |
 | [Smooth mode: fluid look](#smooth-mode-fluid-look) | Off (clean) | | Labs | `SmoothLook` |
 | [Smooth mode: precise motion](#smooth-mode-precise-motion) | On | | Labs | `SmoothMotion` |
+| [Smooth mode: even timing](#smooth-mode-even-timing) | Off | | Labs | `SmoothTiming` |
 | [When the window is minimized](#when-the-window-is-minimized) | Pause the recording | | Recording | `RecordWhenMinimized` |
 | [Save folder](#save-folder) | Next to the app | | Recording | `SaveFolder` |
 | [Hotkeys](#hotkeys) | See the table | | Hotkeys | `KeySettings`, `KeyFullscreen`, ... |
@@ -274,7 +275,7 @@ bug report.
 ## Labs
 
 Picture experiments that run on the graphics card. All are off by default except precise
-motion, which only works while Smooth mode is on. The log shows what each one costs every 10
+motion. The Smooth mode options below it only work while Smooth mode is on. The log shows what each one costs every 10
 seconds.
 
 ### Upscaling
@@ -327,7 +328,8 @@ between two real pictures, and shows a made-up picture halfway between them in t
   matters, like Smash, Splatoon or Mario Kart.
 - **It only works on 30 fps games.** A 60 fps game has no repeats, so Smooth mode stays out of the
   way, and so it does for games that run unevenly or below 30. Once it has found the 30 fps
-  rhythm, one odd frame doesn't switch it off; two within eight frames do. The title bar shows what
+  rhythm, one odd frame doesn't switch it off; two within eight frames do.
+  [Even timing](#smooth-mode-even-timing) covers those uneven games. The title bar shows what
   it's doing, for example `smooth: game 30 fps, +30 made/s, real frames +16.8 ms`, and the log
   shows every 10 seconds how many repeats it found and how much of the time it was working.
 - **How it guesses motion:** for every pixel it blends what the nearest block guesses show,
@@ -381,6 +383,26 @@ guesses, so it never breaks a character into pieces.
 - **Change it when:** you want to compare with block motion only, or your graphics card is slow.
 - **Settings file:** `SmoothMotion=precise` (or `blocks`).
 - **Command line:** `--smooth-motion blocks`.
+
+### Smooth mode: even timing
+
+**What it does:** keeps Smooth mode working in games that aim for 30 fps but don't hold it. Such a
+game often leaves a picture up for three captures instead of two. By itself, Smooth mode pauses
+until the rhythm is steady again. With even timing, it goes by when each picture arrived, so a late
+one still gets an in-between picture. A small icon moving over a 30 fps game doesn't interrupt it either.
+
+- **Default:** off. Smooth mode then works exactly as described above.
+- **Effect on delay:** the same as Smooth mode. A real picture that follows an in-between one waits
+  about 17 ms, never longer. In an uneven game more pictures get an in-between one, so more of them wait.
+- **How much it helps:** in a replay of the timing of one 17-second Digimon Story Time Stranger
+  recording, 90% of the game's new pictures got a useful in-between picture, up from about half.
+  That is a simulation of the timing only. It says nothing about how each picture looks.
+- **It works from about 20 to 30 fps.** Games that run faster are left alone, and so are pictures
+  more than three captures apart. It needs a capture card sending 60 frames a second.
+- **What it can't fix:** a late picture still leaves the one before it up a little longer. After a
+  longer gap things have moved further, so more areas may be too hard to follow.
+- **Settings file:** `SmoothTiming=even` (or `steady`).
+- **Command line:** `--smooth-timing even`.
 
 
 

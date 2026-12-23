@@ -179,6 +179,7 @@ Command-line options override saved preferences for the current run.
 | `--smooth` | Enable Smooth mode |
 | `--smooth-look <look>` | Choose `clean` or `fluid` for uncertain motion |
 | `--smooth-motion <mode>` | Choose `precise` or `blocks` for motion estimation |
+| `--smooth-timing <mode>` | Choose `steady` or `even`; even keeps working in uneven 20 to 30 fps games |
 | `--self-test` | Run the shader self-test and exit |
 | `--help` | Show all options |
 
