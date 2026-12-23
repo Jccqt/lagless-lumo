@@ -110,7 +110,28 @@ a repeated picture. This is also a **simulation**, using the recording's arrival
 A real frame still waits one capture at most. The in-between frame stays halfway, which splits a
 three-capture jump into two equal steps. The ideal position there would be two thirds. A 60 fps
 source that drops frames at random can pass for 30 fps briefly: 0.06% of real frames are skipped at
-15% drops and 1.4% at 35%. Picture quality, GPU cost and delay on real hardware are not tested yet.
+15% drops and 1.4% at 35%.
+
+A **live** comparison followed on December 23, 2026: Digimon Story Time Stranger on Switch 1, GTX 1660 Ti,
+VC-002Pro at 1080p60 NV12, vsync off, Restore and upscaling off, build `1065138`. The player made one run with
+each timing in the same city area while recording. The runs were not identical, and each timing
+uses its own rule for what counts as a new picture.
+
+| Lumo's own log, 10-second windows | Today's timing | Even timing |
+| --- | ---: | ---: |
+| Windows measured | 4 | 6 |
+| New pictures with an in-between frame shown | 705 of 1,102 (64%) | 1,521 of 1,651 (92%) |
+| Lowest and highest window | 53% to 76% | 79% to 100% |
+| Real frame's wait for its slot, average | 17.20 ms | 17.22 ms |
+| Longest wait | 17.70 ms | 18.43 ms |
+| In-between frame GPU time, average | 3.09 ms | 3.11 ms |
+| In-app delay without that wait, average | 0.69 ms | 0.77 ms |
+
+A replay suggests why the lowest even windows dipped: fast camera turns look like scene cuts, so the
+real frame shows at once. The player's view of smoothness, ghosting and control feel is still to be recorded.
+
+The same log shows a problem that predates this option. Turning Smooth mode on for the first time held the
+picture for 13.1 seconds before it was ready.
 
 ### Permanent regression cases
 
@@ -748,5 +769,5 @@ for reverting them. If a target changes, preserve the original and explain the e
 | --- | --- | --- |
 | 0 | Source review at `02aacfc` and [synthetic timing predictions](#scheduling-experiment). The capture card and `nvofapi64.dll` are present on the reference PC. No instrumented gameplay results yet. | Collect screenshots and baseline traces for both games. Run an optical flow capability check. |
 | 1 | [Synthetic recovery results](#what-the-simulation-shows) from a one-off script that is not in the repository. The analyzer in [pull request 11](https://github.com/Jccqt/lagless-lumo/pull/11) reproduces the size search, recovery and HUD results on synthetic images. The multi-frame rows are not reproduced. [Real Final Fantasy Resonance captures](#first-real-captures-final-fantasy-resonance) show two bilinear stretches that the analyzer missed. [Digimon Story Time Stranger](#first-real-captures-digimon-story-time-stranger) is 720p but does not fit a plain filter. | Add two-stretch support and a "size known, filter not plain" verdict. Test a native 1080p game. |
-| 2 | [Real recording](#pacing-in-a-real-recording): pictures often stay for three captures, and a simulated replay gets an in-between frame for half of them. In simulation, the even timing option in [pull request 12](https://github.com/Jccqt/lagless-lumo/pull/12) raises that to 90%. | Compare both timings live with Digimon, and record delay and GPU time. |
+| 2 | [Real recording](#pacing-in-a-real-recording): pictures often stay for three captures, and a simulated replay gets an in-between frame for half of them. In simulation, the even timing option in [pull request 12](https://github.com/Jccqt/lagless-lumo/pull/12) raises that to 90%. A [live run](#pacing-in-a-real-recording) reached 92%, against 64% for today's timing in a similar run, with the same wait and GPU time. | Record the player's view. Remove the 13-second hold when Smooth mode first starts. Tell fast camera turns from cuts. |
 | Order | Exact recovery moved ahead of motion work and temporal super-resolution moved after the learned models. The simulation favors the first and shows the second depends on accurate motion. | One of two real games fits exact recovery. The recording shows that pacing helps whichever upscaler is used. |
