@@ -208,7 +208,7 @@ need measurements on real hardware.
 | Window, render loop and timing | [app.cpp](src/app.cpp), [overlay.cpp](src/overlay.cpp) |
 | Device selection and capture | [device_info.cpp](src/device_info.cpp), [video_capture.cpp](src/video_capture.cpp) |
 | Display and audio | [renderer.cpp](src/renderer.cpp), [audio_passthrough.cpp](src/audio_passthrough.cpp) |
-| Restore and FSR 1 | [restorer.cpp](src/restorer.cpp), [upscaler.cpp](src/upscaler.cpp), [shaders](src/shaders) |
+| Restore and FSR 1 | [restorer.cpp](src/restorer.cpp), [upscaler.cpp](src/upscaler.cpp), [shaders](src/shaders), [build-time shader compiler](tools/compile_shaders/main.cpp) |
 | Frame timing and interpolation | [frame_gen_logic.cpp](src/frame_gen_logic.cpp), [frame_gen.cpp](src/frame_gen.cpp) |
 | Recording and screenshots | [frame_copy.cpp](src/frame_copy.cpp), [recorder.cpp](src/recorder.cpp), [screenshot.cpp](src/screenshot.cpp) |
 | Preferences and shortcuts | [settings.cpp](src/settings.cpp), [hotkeys.cpp](src/hotkeys.cpp) |
