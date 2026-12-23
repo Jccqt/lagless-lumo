@@ -42,6 +42,10 @@ close to 1080 fit almost any picture.
 
 ## Limits
 
+- **It gives the wrong verdict on games that stretch twice.** Final Fantasy Resonance on Switch 1 draws at a
+  changing size, stretches that to 1728 × 972, then to 1080p. This version assumes one stretch. On 12
+  screenshots it reported no plain stretch in nine and an inexact size in three. Don't rule a game out on
+  this tool's word until it can check for two.
 - It checks brightness only. NV12 and YUY2 store less color detail.
 - It assumes the picture fills the whole capture. Crop black bars first.
 - It knows bilinear, Catmull-Rom, Mitchell and Lanczos-3 filters, on stored values or in linear
