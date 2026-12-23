@@ -122,14 +122,19 @@ shown in the title bar, and whether video and audio worked. The
 
 The [1080p60 roadmap](ROADMAP.md#development-milestones) tracks the work and the evidence needed
 for each milestone. The source review is complete. Hardware validation is still underway.
+The aim is to get closer to the Switch 2 picture. A PC can't add faster input response, better
+textures or shorter loading times.
 
 1. **Establish a baseline.** Repeat the same scenes with enhancements off, Restore only, Smooth
    only and both together. Check for glitches during turns in *Digimon Story Time Stranger* and
    check scrolling, sprites and dialogue in *Final Fantasy Resonance*.
 2. **Measure what reaches the screen.** Separate genuinely new intermediate pictures from
    repeated frames. Record GPU time, missed frames and added delay alongside visual results.
-3. **Improve difficult scenes.** Use those comparisons to guide work on uneven frame timing,
-   motion along object edges and detail that flickers during camera pans.
+3. **Undo the console's stretch.** Many games draw below 1080p and get enlarged. In simulations,
+   [solving for the original picture](ROADMAP.md#recover-the-image-the-game-drew) nearly restores it.
+   An offline tool will check whether that holds on real captures before the viewer changes.
+4. **Improve motion.** Handle uneven frame timing first, then motion along object edges and the
+   background that moving characters uncover.
 
 The [performance budgets](ROADMAP.md#performance-budgets) are engineering targets. See
 [testing and evidence](ROADMAP.md#testing-and-evidence) for how to reproduce comparisons.
