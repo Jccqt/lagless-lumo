@@ -2,8 +2,10 @@
 
 #include <d3dcompiler.h>
 
+#include <atomic>
 #include <cstring>
 
+#include "compiled_shaders.h"
 #include "embedded_files.h"
 #include "log.h"
 
@@ -17,6 +19,8 @@ const EmbeddedFile* FindEmbeddedFile(const char* name) {
 }
 
 namespace {
+
+std::atomic<int> compiledFromSource{0};
 
 // Serves #include "file" from the embedded files. The data is static, so
 // Close has nothing to free.
@@ -37,6 +41,19 @@ public:
 
 Microsoft::WRL::ComPtr<ID3DBlob> CompileEmbedded(const char* file, const char* entry,
                                                  const char* target) {
+    for (size_t i = 0; i < kCompiledShaderCount; ++i) {
+        const CompiledShader& s = kCompiledShaders[i];
+        if (std::strcmp(s.file, file) != 0 || std::strcmp(s.entry, entry) != 0 ||
+            std::strcmp(s.target, target) != 0) {
+            continue;
+        }
+        Microsoft::WRL::ComPtr<ID3DBlob> ready;
+        if (FAILED(D3DCreateBlob(s.size, &ready))) return nullptr;
+        std::memcpy(ready->GetBufferPointer(), s.code, s.size);
+        return ready;
+    }
+
+    ++compiledFromSource;
     const EmbeddedFile* f = FindEmbeddedFile(file);
     if (!f) {
         Log(L"Shader file %S is missing from the app.", file);
@@ -58,5 +75,7 @@ Microsoft::WRL::ComPtr<ID3DBlob> CompileEmbedded(const char* file, const char* e
     }
     return code;
 }
+
+int ShadersCompiledFromSource() { return compiledFromSource; }
 
 }  // namespace lumo
