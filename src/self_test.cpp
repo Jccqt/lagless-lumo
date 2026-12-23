@@ -13,11 +13,11 @@
 #include <string>
 #include <vector>
 
+#include "compiled_shaders.h"
 #include "frame_gen.h"
 #include "log.h"
 #include "renderer.h"
 #include "restorer.h"
-#include "compiled_shaders.h"
 #include "shader_compile.h"
 #include "upscaler.h"
 
