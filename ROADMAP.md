@@ -4,15 +4,31 @@
 PC display. The PC does all extra work. Keep the original low-delay viewer available with one
 switch. Cap enhancement at **1920 × 1080 and 60 frames per second**.
 
-**Status.** Revised December 22, 2026. The source review covers baseline `02aacfc`.
-[Undoing the console's stretch with math](#recover-the-image-the-game-drew) works on synthetic
-images. **No real capture has been tested yet.** [Start with Phase 0](#development-milestones) and
-collect a baseline before changing the renderer. [Labs](SETTINGS.md#labs) describes the features
-available today.
+**Status.** Updated December 23, 2026. Real captures from two games have been measured, and the first
+new feature has run on real hardware. [The plan in short](#the-plan-in-short) shows where things
+stand. [Labs](SETTINGS.md#labs) describes the features available today.
 
-[Audit](#current-implementation) · [Design](#proposed-pipeline) · [Math](#reconstruction-and-motion) ·
+[Short plan](#the-plan-in-short) · [Audit](#current-implementation) · [Design](#proposed-pipeline) · [Math](#reconstruction-and-motion) ·
 [Budgets](#performance-budgets) · [Testing](#testing-and-evidence) ·
 [Milestones](#development-milestones) · [Release](#release-criteria)
+
+## The plan in short
+
+The [phases](#development-milestones) hold the technical detail and the tests each step has to pass.
+This table is the same plan in the order the work is being done.
+
+| Step | What it does for the player | Phases | Status |
+| ---: | --- | --- | --- |
+| 1 | Smooth mode keeps working when a game's frame rate is uneven | [2](#phase-2--adaptive-frame-pacing-and-cadence-detection) | Built, being tested: [pull request 12](https://github.com/Jccqt/lagless-lumo/pull/12) |
+| 2 | Smooth mode starts without freezing the picture | None, a bug fix | Built, being tested: [pull request 13](https://github.com/Jccqt/lagless-lumo/pull/13) |
+| 3 | Final Fantasy Resonance and similar games look sharper | [1](#phase-1--diagnostics-replay-and-stretch-analysis), [3](#phase-3--exact-recovery-and-1080p-reconstruction) | Next. The analyzer in [pull request 11](https://github.com/Jccqt/lagless-lumo/pull/11) needs two-stretch support first |
+| 4 | Fewer ghosts and glitches in added pictures | [4](#phase-4--improved-optical-flow-and-hardware-acceleration), [5](#phase-5--occlusion-aware-frame-generation) | Planned |
+| 5 | Digimon Story Time Stranger and similar games look sharper | [6](#phase-6--specialized-lightweight-ai-models) | Planned |
+| Maybe | Real detail gathered from several pictures in a row | [7](#phase-7--temporal-super-resolution) | Only if step 4 tracks motion accurately enough |
+| 6 | Lumo picks the right settings by itself | [8](#phase-8--automatic-game-aware-enhancement) | Planned |
+| 7 | More games tested | [9](#phase-9--performance-optimization-and-compatibility) | Planned |
+| 8 | Lighter on the graphics card and steady in long sessions | [9](#phase-9--performance-optimization-and-compatibility) | Planned |
+| 9 | A finished release | [10](#phase-10--release-validation-and-stabilization) | Planned |
 
 ## What success looks like
 
@@ -128,7 +144,12 @@ uses its own rule for what counts as a new picture.
 | In-app delay without that wait, average | 0.69 ms | 0.77 ms |
 
 A replay suggests why the lowest even windows dipped: fast camera turns look like scene cuts, so the
-real frame shows at once. The player's view of smoothness, ghosting and control feel is still to be recorded.
+real frame shows at once. A second rule now tells turns from cuts by comparing each change with the three
+pictures before it. In a **simulated** replay of both runs, all 88 such pictures get an in-between frame.
+
+The player still saw uneven motion. The main cause left is a picture held for three
+captures: the in-between and real frames fill two of them and the third shows no movement. That happened 222
+times in 51 seconds. Filling it needs one more capture of delay and in-between frames at one third and two thirds.
 
 The same log shows a problem that predates this option. Turning Smooth mode on for the first time held the
 picture for 13.1 seconds before it was ready.
@@ -570,7 +591,7 @@ baseline build ID. Keep suspected causes separate from verified ones.
 
 ### Phase 1 · Diagnostics, replay and stretch analysis
 
-**Analyzer planned first.** The analyzer needs only the Phase 0 screenshots. The rest depends
+**In progress.** The analyzer in [pull request 11](https://github.com/Jccqt/lagless-lumo/pull/11) needs only the Phase 0 screenshots. The rest depends
 on Phase 0. Start in [stretch detection](src/frame_gen_logic.cpp), [capture](src/video_capture.h),
 [render loop](src/app.cpp), [composition](src/shaders/frame_gen.hlsl) and [self-test](src/self_test.cpp).
 
@@ -769,5 +790,5 @@ for reverting them. If a target changes, preserve the original and explain the e
 | --- | --- | --- |
 | 0 | Source review at `02aacfc` and [synthetic timing predictions](#scheduling-experiment). The capture card and `nvofapi64.dll` are present on the reference PC. No instrumented gameplay results yet. | Collect screenshots and baseline traces for both games. Run an optical flow capability check. |
 | 1 | [Synthetic recovery results](#what-the-simulation-shows) from a one-off script that is not in the repository. The analyzer in [pull request 11](https://github.com/Jccqt/lagless-lumo/pull/11) reproduces the size search, recovery and HUD results on synthetic images. The multi-frame rows are not reproduced. [Real Final Fantasy Resonance captures](#first-real-captures-final-fantasy-resonance) show two bilinear stretches that the analyzer missed. [Digimon Story Time Stranger](#first-real-captures-digimon-story-time-stranger) is 720p but does not fit a plain filter. | Add two-stretch support and a "size known, filter not plain" verdict. Test a native 1080p game. |
-| 2 | [Real recording](#pacing-in-a-real-recording): pictures often stay for three captures, and a simulated replay gets an in-between frame for half of them. In simulation, the even timing option in [pull request 12](https://github.com/Jccqt/lagless-lumo/pull/12) raises that to 90%. A [live run](#pacing-in-a-real-recording) reached 92%, against 64% for today's timing in a similar run, with the same wait and GPU time. | Record the player's view. Remove the 13-second hold when Smooth mode first starts. Tell fast camera turns from cuts. |
+| 2 | [Real recording](#pacing-in-a-real-recording): pictures often stay for three captures, and a simulated replay gets an in-between frame for half of them. In simulation, the even timing option in [pull request 12](https://github.com/Jccqt/lagless-lumo/pull/12) raises that to 90%. A [live run](#pacing-in-a-real-recording) reached 92%, against 64% for today's timing in a similar run, with the same wait and GPU time. | Record the player's view. Confirm live that Smooth mode starts without its 13-second hold, fixed in [pull request 13](https://github.com/Jccqt/lagless-lumo/pull/13). Try filling three-capture holds as a separate option. |
 | Order | Exact recovery moved ahead of motion work and temporal super-resolution moved after the learned models. The simulation favors the first and shows the second depends on accurate motion. | One of two real games fits exact recovery. The recording shows that pacing helps whichever upscaler is used. |
