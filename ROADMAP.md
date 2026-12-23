@@ -223,6 +223,33 @@ is accurate to a small fraction of a pixel.
 to effects applied after scaling or to MJPG capture. NV12 and YUY2 also store less color detail
 than brightness, so solve for brightness only. Use Restore or the original picture in these cases.
 
+#### First real captures: Final Fantasy Resonance
+
+Twelve 1920 × 1080 Switch 1 screenshots, saved by Lumo on December 23, 2026 with enhancements off.
+**These numbers are measured**, with one-off scripts that are not in the repository. The screenshots stay private.
+
+| Check | Result |
+| --- | --- |
+| Outer stretch | Exactly 1728 × 972, or 90%, in 11 of 12 pictures by a separate repeating-pattern test. The twelfth is a question screen over a soft background with an 8-pixel block pattern |
+| Inner stretch | A second, changing size below that in 10 of 12: 1037 × 584, 1064 × 599, 1216 × 684, 1282 × 722, 1309 × 737, 1313 × 739 and 1383 × 778. All are close to 16:9, which suggests dynamic resolution |
+| Menus and portraits | Drawn over the stretched world without the 90% pattern, so at full 1080p |
+| Filter | Bilinear fits best or ties for both stretches in the four pictures compared |
+| Leftover error, outer stretch | Median 0.17–0.22 levels, close to rounding noise |
+| Leftover error, both stretches solved together | Median 0.42–0.71 levels, so something small is still not modeled |
+| Recovered picture | Sprite and rock edges look sharper in two crops. Smooth areas gain faint grain. Not compared with a plain sharpener or Restore |
+
+The game draws the world at a changing size, enlarges it to 972 lines, then enlarges that to 1080.
+Extend the model to two filters and solve once:
+
+$$
+y = U_{972 \to 1080}\, U_{h \to 972}\, x + n
+$$
+
+The analyzer in pull request 11 assumes one stretch. It reported no plain stretch in nine pictures
+and an inexact size in three, so its verdict is wrong for this game. A repeating pattern alone is
+also ambiguous here. The 972-line step repeats every strong height 108 lines away, so 684 also
+appears as 792. Fitting both stretches picks the right one.
+
 ### Estimate what degraded the picture
 
 Use this general model when exact recovery does not fit.
@@ -466,7 +493,7 @@ Start with [the hardware record](README.md#tested-on) and [Labs](SETTINGS.md#lab
 - [ ] Confirm actual card formats, refresh rates, driver and GPU capabilities. Collect logs
   and short, reproducible routes for both regression cases.
 - [ ] Save about ten screenshots per game from varied scenes in NV12 or YUY2. Cover both
-  regression games and one game reported to run at native 1080p.
+  regression games and one game reported to run at native 1080p. Final Fantasy Resonance is done.
 
 **Done when** both games are documented with observed symptoms, active settings and
 baseline build ID. Keep suspected causes separate from verified ones.
@@ -480,7 +507,10 @@ on Phase 0. Start in [stretch detection](src/frame_gen_logic.cpp), [capture](src
 - [ ] Build an offline analyzer that reports the likely source height, filter and confidence
   for a screenshot, and writes the recovered image and HUD map. Test it on known stretches.
 - [ ] Run it on both regression games and a native 1080p game. Record the verdict per game,
-  including the ones where recovery fails.
+  including the ones where recovery fails. Final Fantasy Resonance: [two bilinear stretches,
+  menus at 1080p](#first-real-captures-final-fantasy-resonance).
+- [ ] Teach the analyzer to find two stretches in a row and to ignore areas drawn at 1080p.
+  Check it against the Final Fantasy Resonance sizes and a native 1080p game.
 - [ ] Add timestamped replay and diagnostic output before and after enhancement. Retain the
   existing original recording path. Read GPU counters asynchronously.
 - [ ] Track unique frames, cadence lock, requests, whole-frame copies, local fallback area,
@@ -511,6 +541,8 @@ with no unbounded queue, no synthetic frames across cuts and no holds on steady 
 **Planned.** Depends on the Phase 1 analyzer verdicts. Can proceed independently of Phase 2.
 Work in [renderer](src/renderer.cpp), [Restore](src/restorer.cpp) and [upscaler](src/upscaler.cpp).
 
+- [ ] Follow the drawn size as it changes during play, and hold the last good size when unsure.
+- [ ] Limit the grain that recovery adds in smooth areas.
 - [ ] Run the inverse filter as two short shader passes when the analyzer model fits. Keep
   the original pixels where the HUD map says the model does not apply.
 - [ ] Enlarge the recovered image to 1080p. Compare FSR 1, a plain filter and a small network
@@ -660,5 +692,5 @@ for reverting them. If a target changes, preserve the original and explain the e
 | Phase | Evidence or decision | Next action |
 | --- | --- | --- |
 | 0 | Source review at `02aacfc` and [synthetic timing predictions](#scheduling-experiment). The capture card and `nvofapi64.dll` are present on the reference PC. No instrumented gameplay results yet. | Collect screenshots and baseline traces for both games. Run an optical flow capability check. |
-| 1 | [Synthetic recovery results](#what-the-simulation-shows) from a one-off script that is not in the repository. The analyzer in [pull request 11](https://github.com/Jccqt/lagless-lumo/pull/11) reproduces the size search, recovery and HUD results on synthetic images. The multi-frame rows are not reproduced. | Run the analyzer on real screenshots. |
-| Order | Exact recovery moved ahead of motion work and temporal super-resolution moved after the learned models. The simulation favors the first and shows the second depends on accurate motion. | Revisit after the first real analyzer verdicts. |
+| 1 | [Synthetic recovery results](#what-the-simulation-shows) from a one-off script that is not in the repository. The analyzer in [pull request 11](https://github.com/Jccqt/lagless-lumo/pull/11) reproduces the size search, recovery and HUD results on synthetic images. The multi-frame rows are not reproduced. [Real Final Fantasy Resonance captures](#first-real-captures-final-fantasy-resonance) show two bilinear stretches that the analyzer missed. | Add two-stretch support to the analyzer. Test Digimon Story Time Stranger and a native 1080p game. |
+| Order | Exact recovery moved ahead of motion work and temporal super-resolution moved after the learned models. The simulation favors the first and shows the second depends on accurate motion. | The first real game supports the order. Revisit after the second game. |
