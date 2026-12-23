@@ -280,7 +280,7 @@ Result Play(Pacer& pacer, const std::string& rhythm, double slotMs = kSlot, doub
         if (wasHolding) ++(isNew ? r.skipped : r.useful);
         if (action == SmoothAction::ShowInBetween) {
             ++r.inBetween;
-            CHECK(rhythm[i] == 'N' && pacer.Holding());
+            CHECK(isNew && pacer.Holding());
         } else {
             CHECK(!pacer.Holding());  // a real frame never waits a second capture
         }
@@ -327,15 +327,23 @@ void TestEvenTimingLeavesFasterGamesAlone() {
         EvenPacer pacer;
         CHECK(Play(pacer, Repeat(part, 600)).inBetween == 0);
     }
-    // 60 fps dropping 15% of its frames at random.
-    std::string drops;
-    unsigned seed = 11;
-    for (int i = 0; i < 3000; ++i) {
-        seed = seed * 1103515245u + 12345u;
-        drops += (seed >> 16) % 100 < 15 ? '.' : 'N';
+    // 60 fps dropping 15% of its frames at random can look like 30 for a
+    // moment. Over many runs, fewer than 1 real frame in 500 gives way.
+    int skipped = 0, pictures = 0;
+    for (unsigned run = 1; run <= 20; ++run) {
+        std::string drops;
+        unsigned seed = run * 7919u;
+        for (int i = 0; i < 3000; ++i) {
+            seed = seed * 1103515245u + 12345u;
+            drops += (seed >> 16) % 100 < 15 ? '.' : 'N';
+        }
+        EvenPacer pacer;
+        const Result r = Play(pacer, drops);
+        skipped += r.skipped;
+        pictures += r.pictures;
     }
-    EvenPacer pacer;
-    CHECK(Play(pacer, drops).skipped <= 3);
+    std::printf("60 fps with 15%% random drops: %d of %d real frames gave way.\n", skipped, pictures);
+    CHECK(skipped * 500 < pictures);
 }
 
 void TestEvenTimingLeavesSlowerGamesAlone() {

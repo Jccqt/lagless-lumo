@@ -156,7 +156,8 @@ public:
     bool Locked() const { return locked_; }
     void Reset() { *this = EvenPacer{}; }
 
-    // Good gaps in a row before it starts.
+    // Good gaps in a row before it starts, with no two new pictures back to
+    // back within kFastWindow.
     static constexpr int kGapsToLock = 3;
     // Times two new pictures came back to back, within the last
     // kFastWindow captures, that stop it: the game runs faster than 30.

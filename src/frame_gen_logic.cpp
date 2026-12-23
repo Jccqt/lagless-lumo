@@ -257,7 +257,7 @@ SmoothAction EvenPacer::OnCapture(bool isNew, bool sceneCut, double arrivalMs) {
     int fast = 0;
     for (int i = 0; i < kFastWindow; ++i) fast += ((history_ >> i) & 3u) == 3u ? 1 : 0;
     if (paused || fast >= kFastToUnlock) locked_ = false;
-    else if (goodGaps_ >= kGapsToLock) locked_ = true;
+    else if (goodGaps_ >= kGapsToLock && fast == 0) locked_ = true;
 
     // The real frame waits for the next capture, so this only works when the
     // card sends about 60 a second.
