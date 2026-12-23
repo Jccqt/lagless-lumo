@@ -129,4 +129,52 @@ private:
     double lastNewMs_ = -1.0;
 };
 
+// Even timing, an option beside SmoothPacer for games that don't hold a
+// steady 30 fps. SmoothPacer wants new, repeat, new, repeat... and pauses
+// when a picture stays for a third capture or an icon moves between two
+// pictures. EvenPacer goes by when each picture arrived instead: any picture
+// that comes 2 or 3 captures after the last one gets an in-between frame.
+//
+// The in-between frame is still the halfway one, and the real frame still
+// waits exactly one capture, so it adds no more delay than SmoothPacer. After
+// 3 captures, halfway turns one long jump into two equal steps.
+class EvenPacer {
+public:
+    // Call once for each captured frame, before OnCapture. diff compares it
+    // with the last new frame. False for a repeat, and for a capture where
+    // only a small part moved compared with the game's recent pictures (an
+    // animated icon over a 30 fps world): it still reaches the screen, but
+    // it isn't the game's next picture.
+    bool IsNew(const LumaDiff& diff);
+
+    // As in SmoothPacer.
+    SmoothAction OnCapture(bool isNew, bool sceneCut, double arrivalMs);
+    bool Holding() const { return holding_; }
+    double HeldSinceMs() const { return heldSinceMs_; }
+    void Release() { holding_ = false; }
+    // The game's pictures are arriving at a pace that can be smoothed.
+    bool Locked() const { return locked_; }
+    void Reset() { *this = EvenPacer{}; }
+
+    // Good gaps in a row before it starts.
+    static constexpr int kGapsToLock = 3;
+    // Times two new pictures came back to back, within the last
+    // kFastWindow captures, that stop it: the game runs faster than 30.
+    static constexpr int kFastToUnlock = 2;
+    static constexpr int kFastWindow = 8;
+
+private:
+    static constexpr int kRecent = 7;
+    double recentChange_[kRecent] = {};  // how much of the picture each new capture changed
+    int nextRecent_ = 0;
+    uint32_t history_ = 0;  // bit 0 is the newest capture; 1 = new picture
+    int goodGaps_ = 0;      // in a row, up to kGapsToLock
+    bool locked_ = false;
+    bool holding_ = false;
+    double heldSinceMs_ = 0.0;
+    double lastNewMs_ = -1.0;
+    double lastCaptureMs_ = -1.0;
+    double captureGapMs_ = 0.0;  // running average time between captures
+};
+
 }  // namespace lumo

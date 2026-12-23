@@ -48,6 +48,7 @@ enum : UINT {
     kCmdSmoothFluid,
     kCmdSmoothPrecise,
     kCmdRestore,
+    kCmdSmoothEven,
     kCmdExpandDevice = 5000,  // open or close a list in the panel
     kCmdExpandFormat,
     kCmdExpandSound,
@@ -204,6 +205,7 @@ int App::Run() {
     renderer_.SetFullRange(options_.fullRange);
     renderer_.SetUpscaler(options_.upscaler);
     smooth_ = options_.smooth;
+    smoothEven_ = options_.smoothEven;
     renderer_.SetSmooth(options_.smooth);
     renderer_.SetSmoothFluid(options_.smoothFluid);
     renderer_.SetSmoothPrecise(options_.smoothPrecise);
@@ -525,7 +527,15 @@ void App::RenderLoop() {
     bool pending = false;
     LONGLONG arrival = 0, taken = 0, uploaded = 0;
     // Smooth mode (see frame_gen_logic.h).
-    SmoothPacer pacer;
+    SmoothPacer steadyPacer;
+    EvenPacer evenPacer;  // used instead when even timing is on
+    bool evenTiming = smoothEven_.load();
+    auto pacerHolding = [&] { return evenTiming ? evenPacer.Holding() : steadyPacer.Holding(); };
+    auto pacerLocked = [&] { return evenTiming ? evenPacer.Locked() : steadyPacer.Locked(); };
+    auto releasePacer = [&] {
+        steadyPacer.Release();
+        evenPacer.Release();
+    };
     LumaGrid captureGrid, lastNewGrid;
     bool smoothWasOn = false;
     LONGLONG heldArrival = 0;     // arrival of the real frame waiting for its slot
@@ -639,7 +649,7 @@ void App::RenderLoop() {
         if (holding) handles[count++] = holdTimer;
 
         DWORD timeout = INFINITE;
-        if (pacer.Holding()) {
+        if (pacerHolding()) {
             LARGE_INTEGER now;
             QueryPerformanceCounter(&now);
             const LONGLONG left = heldArrival + holdTimeout - now.QuadPart;
@@ -671,10 +681,13 @@ void App::RenderLoop() {
             redraw = true;
         }
 
-        // Smooth mode turned on or off: start fresh either way.
+        // Smooth mode turned on or off, or its timing changed: start fresh.
         const bool smoothOn = smooth_.load();
-        if (smoothOn != smoothWasOn) {
-            pacer.Reset();
+        const bool evenNow = smoothEven_.load();
+        if (smoothOn != smoothWasOn || evenNow != evenTiming) {
+            steadyPacer.Reset();
+            evenPacer.Reset();
+            evenTiming = evenNow;
             lastNewGrid = LumaGrid{};
             renderer_.ForgetSmooth();
             presentingHeld = false;
@@ -683,11 +696,11 @@ void App::RenderLoop() {
             redraw = true;
             smoothWasOn = smoothOn;
         }
-        if (smoothOn && pacer.Holding()) {
+        if (smoothOn && pacerHolding()) {
             LARGE_INTEGER now;
             QueryPerformanceCounter(&now);
             if (now.QuadPart - heldArrival >= holdTimeout) {
-                pacer.Release();
+                releasePacer();
                 realQueued = false;
                 renderer_.ShowInBetween(false);  // the real frame is already on the GPU
                 if (pending) framesOverwritten_++;
@@ -719,15 +732,17 @@ void App::RenderLoop() {
                     if (smoothOn) {
                         // Is it a new real frame or the card repeating the last one?
                         const LumaDiff diff = CompareLuma(lastNewGrid, captureGrid);
-                        const bool isNew = !IsRepeat(diff);
-                        const bool wasHolding = pacer.Holding();
-                        const SmoothAction action = pacer.OnCapture(
-                            isNew, IsSceneCut(diff), static_cast<double>(frame.arrivalQpc) * toMs);
+                        const bool isNew = evenTiming ? evenPacer.IsNew(diff) : !IsRepeat(diff);
+                        const bool wasHolding = pacerHolding();
+                        const double arrivalMs = static_cast<double>(frame.arrivalQpc) * toMs;
+                        const SmoothAction action =
+                            evenTiming ? evenPacer.OnCapture(isNew, IsSceneCut(diff), arrivalMs)
+                                       : steadyPacer.OnCapture(isNew, IsSceneCut(diff), arrivalMs);
                         bool inBetween = false;
                         if (isNew) {
                             std::swap(lastNewGrid, captureGrid);
                             inBetween = renderer_.PrepareSmooth(action == SmoothAction::ShowInBetween);
-                            if (action == SmoothAction::ShowInBetween && !inBetween) pacer.Release();
+                            if (action == SmoothAction::ShowInBetween && !inBetween) releasePacer();
                             QueryPerformanceCounter(&t);
                             uploaded = t.QuadPart;  // making the in-between frame counts as copy time
                         }
@@ -749,7 +764,7 @@ void App::RenderLoop() {
                             else if (!presentingHeld) heldArrival = 0;
                         }
                         addSmooth(isNew, false, -1.0);
-                        addDetect(isNew, pacer.Locked(), diff.valid ? diff.mean : 0.0, inBetween);
+                        addDetect(isNew, pacerLocked(), diff.valid ? diff.mean : 0.0, inBetween);
                     }
                     if (!deferred) {
                         if (pending) framesOverwritten_++;  // the screen never showed it
@@ -1045,6 +1060,8 @@ void App::BuildPanelRows() {
                 options_.smoothFluid, kCmdSmoothFluid, options_.smooth);
             add(Kind::Toggle, L"Smooth mode: precise motion (checked per-pixel motion)", L"",
                 options_.smoothPrecise, kCmdSmoothPrecise, options_.smooth);
+            add(Kind::Toggle, L"Smooth mode: even timing (for uneven 20 to 30 fps games)", L"",
+                options_.smoothEven, kCmdSmoothEven, options_.smooth);
             break;
         }
         case kTabKeys: {
@@ -1498,6 +1515,15 @@ void App::HandleSettingsCommand(UINT command) {
                       ? L"Precise motion on: follows per-pixel motion where it checks out."
                       : L"Precise motion off: block motion only, as before.");
         WakeRenderThread();
+    } else if (command == kCmdSmoothEven) {
+        options_.smoothEven = saved_.smoothEven = !options_.smoothEven;
+        smoothEven_ = options_.smoothEven;
+        SaveSettings(saved_);
+        Log(L"Smooth mode timing: %s.", options_.smoothEven ? L"even" : L"steady");
+        ShowToast(options_.smoothEven
+                      ? L"Even timing on: also smooths games that don't hold a steady 30."
+                      : L"Even timing off: Smooth mode waits for a steady 30, as before.");
+        WakeRenderThread();
     } else if (command == kCmdRestore) {
         options_.restore = saved_.restore = !options_.restore;
         renderer_.SetRestore(options_.restore);
@@ -1546,6 +1572,7 @@ void App::HandleSettingsCommand(UINT command) {
         justInTime_ = options_.justInTime;
         renderer_.SetUpscaler(options_.upscaler);
         smooth_ = options_.smooth;
+        smoothEven_ = options_.smoothEven;
         renderer_.SetSmooth(options_.smooth);
         renderer_.SetSmoothFluid(options_.smoothFluid);
         renderer_.SetSmoothPrecise(options_.smoothPrecise);
@@ -1634,7 +1661,10 @@ void App::UpdateTitle() {
                          smooth.held ? smooth.holdSum / smooth.held : 0.0);
         } else {
             _snwprintf_s(smoothNote, _countof(smoothNote), _TRUNCATE,
-                         L"  |  smooth: game %.0f fps, waiting for a steady 30", smooth.newFrames / seconds);
+                         options_.smoothEven
+                             ? L"  |  smooth: game %.0f fps, waiting for a 20 to 30 fps rhythm"
+                             : L"  |  smooth: game %.0f fps, waiting for a steady 30",
+                         smooth.newFrames / seconds);
         }
     }
     const uint64_t skippedNow = capture_.FramesReplaced() + framesOverwritten_.load();
@@ -1759,10 +1789,10 @@ void App::LogDelay() {
             gpuMs);
         const uint32_t news = sm.captures - sm.repeats;
         Log(L"Smooth mode detection, last 10 s: %u captures, %u repeats (avg difference %.2f "
-            L"levels), %u new (avg %.2f); following the 30 fps pattern %.0f%% of the time; %u "
-            L"in-between frames made.",
+            L"levels), %u new (avg %.2f); following the game's rhythm (%s timing) %.0f%% of the "
+            L"time; %u in-between frames made.",
             sm.captures, sm.repeats, sm.repeats ? sm.repeatDiffSum / sm.repeats : 0.0, news,
-            news ? sm.newDiffSum / news : 0.0,
+            news ? sm.newDiffSum / news : 0.0, smoothEven_.load() ? L"even" : L"steady",
             sm.captures ? 100.0 * sm.locked / sm.captures : 0.0, sm.made);
     }
     if (renderer_.RestoreOn()) {

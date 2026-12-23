@@ -224,4 +224,48 @@ void SmoothPacer::Reset() {
     lastNewMs_ = -1.0;
 }
 
+bool EvenPacer::IsNew(const LumaDiff& diff) {
+    double peak = 0.0;
+    for (double change : recentChange_) peak = std::max(peak, change);
+    const bool small = diff.valid && diff.changedFraction < 0.2 * peak;
+    const bool isNew = !IsRepeat(diff) && !small;
+    recentChange_[nextRecent_] = isNew && diff.valid ? diff.changedFraction : 0.0;
+    nextRecent_ = (nextRecent_ + 1) % kRecent;
+    return isNew;
+}
+
+SmoothAction EvenPacer::OnCapture(bool isNew, bool sceneCut, double arrivalMs) {
+    holding_ = false;
+    if (lastCaptureMs_ >= 0.0) {
+        const double gap = std::min(arrivalMs - lastCaptureMs_, 50.0);
+        captureGapMs_ = captureGapMs_ > 0.0 ? captureGapMs_ + (gap - captureGapMs_) / 8.0 : gap;
+    }
+    lastCaptureMs_ = arrivalMs;
+    history_ = (history_ << 1) | (isNew ? 1u : 0u);
+    // A picture that arrives while a real one still waits takes its place
+    // (holding_ is already off), so the delay never builds up.
+    if (!isNew) return SmoothAction::ShowCapture;
+
+    const double gap = lastNewMs_ >= 0.0 ? arrivalMs - lastNewMs_ : 1e9;
+    lastNewMs_ = arrivalMs;
+    // 2 captures at 60 Hz are 33 ms and 3 are 50 ms, with room for jitter.
+    const bool goodGap = gap >= 25.0 && gap <= 58.0;
+    const bool paused = gap > 200.0;  // a still screen or a stall: learn again
+    if (goodGap) goodGaps_ = std::min(goodGaps_ + 1, kGapsToLock);
+    else if (gap < 25.0 || paused) goodGaps_ = 0;
+
+    int fast = 0;
+    for (int i = 0; i < kFastWindow; ++i) fast += ((history_ >> i) & 3u) == 3u ? 1 : 0;
+    if (paused || fast >= kFastToUnlock) locked_ = false;
+    else if (goodGaps_ >= kGapsToLock) locked_ = true;
+
+    // The real frame waits for the next capture, so this only works when the
+    // card sends about 60 a second.
+    const bool sixtyHz = captureGapMs_ >= 12.0 && captureGapMs_ <= 22.0;
+    if (!locked_ || !goodGap || sceneCut || !sixtyHz) return SmoothAction::ShowCapture;
+    holding_ = true;
+    heldSinceMs_ = arrivalMs;
+    return SmoothAction::ShowInBetween;
+}
+
 }  // namespace lumo
