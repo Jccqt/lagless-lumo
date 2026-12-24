@@ -330,8 +330,8 @@ and enlarges it once, with the edge-aware filter from FSR 1.
 - **Other games:** when it doesn't find two stretches, it leaves the picture alone. A game that
   stretches once from 720p needs [Restore](#restore) instead.
 - **It can't add detail the game never drew,** and smooth areas can gain a little grain.
-- **Effect on delay:** no frames wait for it. The measuring runs on the processor in the background,
-  and the sharpening is graphics card work on each new frame. The log shows how long that takes.
+- **Effect on delay:** no frames are held back. The measuring runs on the processor in the background.
+  Copying a few lines for it usually takes under half a millisecond, up to ten times a second. The sharpening is graphics card work on each new frame, and the log shows how long that takes.
 - **Works with:** Smooth mode and FSR 1. With Restore also on, Unstretch goes first and Restore only
   runs while Unstretch has found nothing.
 - **Settings file:** `Unstretch=1`.

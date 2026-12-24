@@ -338,6 +338,38 @@ The limits were set on these same 28 pictures, so this is not an independent tes
 is still needed. Twelve made-up full-size scenes gave false alarms until the last stretch also had to
 stand out by itself. Four of them are now in the build's checks.
 
+**Unstretch now does this live**, as an opt-in Labs feature beside Restore. The size finder follows the
+game on a background thread. The graphics card solves for the small brightness picture, enlarges it with
+FSR 1's edge-aware filter, sharpens lightly and keeps the captured pixel wherever the two
+stretches don't explain it.
+
+The method was chosen on **simulated** captures: Digimon screenshots shrunk to a known original, stretched
+twice, with noise added. Average PSNR in dB and SSIM over seven pictures:
+
+| Method | Drawn at 584 lines | Drawn at 684 lines |
+| --- | ---: | ---: |
+| Captured picture | 29.07 / 0.9228 | 29.88 / 0.9346 |
+| Plain sharpener (RCAS) | 29.84 / 0.9167 | 30.93 / 0.9298 |
+| Solve, then Lanczos | 30.66 / 0.9432 | 32.08 / 0.9550 |
+| **Solve, then FSR 1 and light sharpening** | **30.76 / 0.9467** | **32.22 / 0.9573** |
+
+A wrong size is safer than it sounds. With the limits used, being 1 to 20 lines off still gave 0.8 to 1.5 dB over
+the captured picture in the same kind of simulation, against 2.2 dB at the right size.
+
+**Measured** on December 24, 2026 with the GitHub build, on a GTX 1660 Ti and the same screenshots:
+
+| Check | Result |
+| --- | --- |
+| Final Fantasy Resonance | The right size in all ten pictures with two stretches. The other two are left alone |
+| Digimon, title screen and home menu | All 16 left alone |
+| First find, then a new size | 1.3–3.0 s, then 0.7–1.0 s, with four running at once on a Ryzen 5 3600 |
+| Checking that a size still fits | 19–23 ms, on the background thread |
+| Copying lines on the picture's thread | Usually 0.25–0.5 ms, up to ten times a second. 2.6 ms at worst |
+| By eye | Tree edges, railings and sprites look crisper in the crops compared. Smooth sky and sand gain slight grain |
+| Graphics card time | 1.16–1.17 ms at 1080p, the fastest of about 400 runs, three times over. A game was using the card, so the middle values (2–16 ms) mostly show waiting for it. A clean measurement is still needed |
+
+Still open: real play with a changing size, a side-by-side against Restore, LPIPS, and the delay with it on and off.
+
 #### First real captures: Digimon Story Time Stranger
 
 Sixteen Switch 1 screenshots, saved the same way on December 23, 2026: fourteen in the game, one title
@@ -650,13 +682,16 @@ with no unbounded queue, no synthetic frames across cuts and no holds on steady 
 
 ### Phase 3 · Exact recovery and 1080p reconstruction
 
-**Planned.** Depends on the Phase 1 analyzer verdicts. Can proceed independently of Phase 2.
-Work in [renderer](src/renderer.cpp), [Restore](src/restorer.cpp) and [upscaler](src/upscaler.cpp).
+**In progress.** Depends on the Phase 1 analyzer verdicts. Can proceed independently of Phase 2.
+Work in [renderer](src/renderer.cpp), [Unstretch](src/unstretch.cpp), [Restore](src/restorer.cpp) and
+[upscaler](src/upscaler.cpp). [Results so far](#first-real-captures-final-fantasy-resonance).
 
 - [ ] Follow the drawn size as it changes during play, and hold the last good size when unsure.
+  Built and tested on synthetic changes. Real play is still open.
 - [ ] Limit the grain that recovery adds in smooth areas.
 - [ ] Run the inverse filter as two short shader passes when the analyzer model fits. Keep
-  the original pixels where the HUD map says the model does not apply.
+  the original pixels where the HUD map says the model does not apply. Built as Unstretch.
+  Its cost on the reference GPU still needs a clean measurement.
 - [ ] Enlarge the recovered image to 1080p. Compare FSR 1, a plain filter and a small network
   that takes the clean low-resolution image. Keep the existing Restore for everything else.
 - [ ] Separate original analysis textures from enhanced outputs. Test sudden scale changes,
