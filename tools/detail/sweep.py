@@ -15,10 +15,10 @@ import torch
 
 GAMES = {"digimon": "digimon-story-time-stranger", "ff": "final-fantasy-resonance"}
 # channels, layers, pack, base. Round 1 is in README.md: six plain sizes. This
-# round looks for the same quality at a lower cost. The last one is round 1's
-# best size that might be fast enough, trained longer.
-SIZES = [(8, 2, 1, "easu"), (8, 2, 1, "linear"), (16, 2, 2, "easu"), (16, 2, 2, "linear"),
-         (16, 4, 2, "linear"), (24, 2, 2, "linear"), (16, 2, 1, "linear")]
+# round looks for the same quality at a lower cost, and only tries designs that
+# are close to the time budget in speed.cs.
+SIZES = [(8, 2, 1, "easu"), (8, 2, 1, "linear"), (12, 2, 2, "easu"), (12, 2, 2, "linear"),
+         (16, 2, 2, "easu"), (16, 2, 2, "linear")]
 
 
 def main():

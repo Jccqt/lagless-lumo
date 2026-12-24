@@ -10,6 +10,7 @@ it was not trained on, within 2 ms of graphics card time for everything together
 - `train.py` trains on one game and tests on the other.
 - `sweep.py` does that for several sizes, both ways round, and prints one table.
 - `real.py` runs trained models on real captures, to look at.
+- `speed.cs` times each design's work on this PC's graphics card (`dotnet run tools/detail/speed.cs`).
 - `colab.ipynb` runs the sweep on Google Colab:
   [open it](https://colab.research.google.com/github/Jccqt/lagless-lumo/blob/feat/detail-model/tools/detail/colab.ipynb).
 
@@ -36,3 +37,26 @@ pictures for the small sizes, so they are held back by their size and not by the
 
 Round 2 looks for the same quality at a lower cost: working on two by two pixels at a time, leaving out
 FSR 1's enlarging step, and training four times longer.
+
+## Speed
+
+**Measured** on a GTX 1660 Ti on December 24, 2026 with `speed.cs`: Direct3D 11 timestamps, made-up weights,
+outside the app. The budget for reconstruction is 2 ms and Unstretch takes about 1.15 ms of it, so the model has
+about 0.85 ms.
+
+| Channels, layers | Two by two | 1216 × 684 drawn | 1384 × 778 drawn |
+| --- | --- | ---: | ---: |
+| 8, 1 | no | 0.67 ms | 0.83 ms |
+| 8, 2 | no | 0.85 ms | 1.07 ms |
+| 8, 4 | no | 1.21 ms | 1.52 ms |
+| 16, 2 | no | 2.07 ms | 2.66 ms |
+| 12, 2 | yes | 0.77 ms | 0.96 ms |
+| 16, 2 | yes | 0.98 ms | 1.21 ms |
+| 16, 4 | yes | 1.33 ms | 1.67 ms |
+| 24, 2 | yes | 1.91 ms | 2.44 ms |
+
+Round 1's 16 channels do not fit. Leaving out FSR 1's enlarging step would free some time, not measured yet.
+
+On five real captures of Final Fantasy Resonance, the 16 channel model looks slightly crisper than Unstretch today.
+It also goes further past the captured brightness around edges: more than 20 levels on 0.04 to 0.71% of
+pixels, against 0.01 to 0.24% today.
