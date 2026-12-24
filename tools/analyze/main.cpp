@@ -89,7 +89,8 @@ bool IsPng(const fs::path& path) { return _wcsicmp(path.extension().c_str(), L".
 
 void Usage() {
     std::printf(
-        "Checks screenshots for a plain enlargement, such as 720p stretched to 1080p.\n\n"
+        "Checks screenshots for a plain enlargement, such as 720p stretched to 1080p,\n"
+        "or for two in a row.\n\n"
         "  LumoAnalyze.exe <png or folder>... [--out <folder>]\n\n"
         "Use PNG screenshots from Lagless Lumo at the capture's full size, taken in\n"
         "NV12 or YUY2. With --out, saves the recovered picture and a map of what\n"
@@ -126,6 +127,12 @@ int Run(const std::vector<fs::path>& files, const fs::path& outDir) {
             std::printf("  %s %dx%d, %s%s\n", found ? "drawn at" : "closest guess", r.model.width,
                         r.model.height, StretchFilterName(r.model.filter),
                         r.model.linearLight ? " in linear light" : "");
+            if (r.model.Twice()) {
+                std::printf("  stretched twice: to %dx%d, then to full size, %s\n", r.model.midWidth,
+                            r.model.midHeight, StretchFilterName(r.model.outerFilter));
+                std::printf("  the second stretch stands out %.2fx, %.2fx and explains %.0f%% of the detail\n",
+                            r.midDipAcross, r.midDipDown, 100.0 * r.midShare);
+            }
             std::printf("  leftover error %.2f across, %.2f down (levels); stands out %.1fx, %.1fx\n",
                         r.across.error, r.down.error, r.across.dip, r.down.dip);
             std::printf("  this filter %.2f, next best filter %.2f (both axes added)\n", r.bestError,
@@ -140,6 +147,10 @@ int Run(const std::vector<fs::path>& files, const fs::path& outDir) {
         if (r.verdict != GridVerdict::TooFlat) {
             line += (found ? ", " : ", closest guess ") + std::to_string(r.model.width) + "x" +
                     std::to_string(r.model.height);
+            if (r.model.Twice()) {
+                line += " by way of " + std::to_string(r.model.midWidth) + "x" +
+                        std::to_string(r.model.midHeight);
+            }
         }
         ++summary[line];
 

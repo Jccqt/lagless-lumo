@@ -91,12 +91,13 @@ double Kernel(StretchFilter f, double x) {
 }
 
 // What the console does: enlarge, one axis after the other.
-GrayImage Console(const GrayImage& in, StretchFilter f, bool linear = false) {
+GrayImage Console(const GrayImage& in, StretchFilter f, bool linear = false, int width = kWidth,
+                  int height = kHeight) {
     auto to = [&](double v) { return linear ? std::pow(v / 255, 2.2) : v; };
     auto from = [&](double v) { return linear ? 255 * std::pow(std::max(v, 0.0), 1 / 2.2) : v; };
-    std::vector<double> mid(static_cast<size_t>(kWidth) * in.height);
-    for (int x = 0; x < kWidth; ++x) {
-        const double c = (x + 0.5) * in.width / kWidth - 0.5;
+    std::vector<double> mid(static_cast<size_t>(width) * in.height);
+    for (int x = 0; x < width; ++x) {
+        const double c = (x + 0.5) * in.width / width - 0.5;
         for (int y = 0; y < in.height; ++y) {
             double sum = 0, total = 0;
             for (int j = static_cast<int>(c) - 4; j <= static_cast<int>(c) + 5; ++j) {
@@ -104,17 +105,17 @@ GrayImage Console(const GrayImage& in, StretchFilter f, bool linear = false) {
                 sum += w * to(in.At(std::clamp(j, 0, in.width - 1), y));
                 total += w;
             }
-            mid[static_cast<size_t>(y) * kWidth + x] = sum / total;
+            mid[static_cast<size_t>(y) * width + x] = sum / total;
         }
     }
-    GrayImage out(kWidth, kHeight);
-    for (int y = 0; y < kHeight; ++y) {
-        const double c = (y + 0.5) * in.height / kHeight - 0.5;
-        for (int x = 0; x < kWidth; ++x) {
+    GrayImage out(width, height);
+    for (int y = 0; y < height; ++y) {
+        const double c = (y + 0.5) * in.height / height - 0.5;
+        for (int x = 0; x < width; ++x) {
             double sum = 0, total = 0;
             for (int j = static_cast<int>(c) - 4; j <= static_cast<int>(c) + 5; ++j) {
                 const double w = Kernel(f, c - j);
-                sum += w * mid[static_cast<size_t>(std::clamp(j, 0, in.height - 1)) * kWidth + x];
+                sum += w * mid[static_cast<size_t>(std::clamp(j, 0, in.height - 1)) * width + x];
                 total += w;
             }
             out.At(x, y) = static_cast<float>(from(sum / total));
@@ -182,6 +183,43 @@ void TestFindsAndRecovers(bool bilinear) {
         std::printf("%-26s recovered at %.1f dB\n", "", psnr);
         CHECK(psnr >= 45.0);
     }
+}
+
+// What Final Fantasy Resonance does: the world to 90%, rounded to whole
+// levels, then to full size, with a sharp HUD on top.
+GrayImage ConsoleTwice(const GrayImage& drawn, int midWidth, int midHeight, bool hud) {
+    GrayImage mid = Console(drawn, StretchFilter::Bilinear, false, midWidth, midHeight);
+    for (float& v : mid.values) v = std::round(v);
+    GrayImage out = Console(mid, StretchFilter::Bilinear);
+    for (int y = 860; hud && y < 1040; ++y) {
+        for (int x = 60; x < 700; ++x) out.At(x, y) = (x * 7 + y * 3) % 11 < 4 ? 235.0f : 30.0f;
+    }
+    return out;
+}
+
+void TestTwoStretches(int height, int midHeight, bool hud) {
+    const int midWidth = midHeight * kWidth / kHeight;
+    const GrayImage drawn = Draw(height * kWidth / kHeight, height);
+    const GrayImage captured = Capture(ConsoleTwice(drawn, midWidth, midHeight, hud));
+    const GridReport r = FindNativeGrid(captured);
+    const std::string name = std::to_string(height) + " to " + std::to_string(midHeight) +
+                             (hud ? " with a HUD" : "");
+    Print(name.c_str(), r);
+    std::printf("%-26s by way of %dx%d, dip %.2f/%.2f, share %.2f\n", "", r.model.midWidth,
+                r.model.midHeight, r.midDipAcross, r.midDipDown, r.midShare);
+    CHECK(r.verdict == GridVerdict::Recoverable);
+    CHECK(r.model.width == drawn.width && r.model.height == drawn.height);
+    CHECK(r.model.midWidth == midWidth && r.model.midHeight == midHeight);
+    CHECK(r.model.filter == StretchFilter::Bilinear && r.model.outerFilter == StretchFilter::Bilinear);
+    if (hud || r.model.width != drawn.width || r.model.height != drawn.height) return;
+    // Undoing both stretches has to beat undoing only the second one.
+    const double both = Psnr(RecoverImage(captured, r.model), drawn);
+    StretchModel one = r.model;
+    one.midWidth = one.midHeight = 0;
+    const double single = Psnr(RecoverImage(captured, one), drawn);
+    std::printf("%-26s both undone %.1f dB, treated as one stretch %.1f dB\n", "", both, single);
+    CHECK(both >= 35.0);
+    CHECK(both > single + 3.0);
 }
 
 void TestNativeIsNotStretched() {
@@ -256,6 +294,11 @@ int main(int argc, char** argv) {
         TestNativeIsNotStretched();
         TestFlatPicture();
     }
+    // The sizes measured in Final Fantasy Resonance, one group each.
+    if (group("twice-584")) TestTwoStretches(584, 972, false);
+    if (group("twice-684")) TestTwoStretches(684, 972, false);
+    if (group("twice-778")) TestTwoStretches(778, 972, false);
+    if (group("twice-hud")) TestTwoStretches(684, 972, true);
     if (group("overlay")) {
         TestNoiseAndWrongFilter();
         TestHud();

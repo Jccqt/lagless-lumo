@@ -23,6 +23,22 @@ constexpr double kDipToReport = 2.0;
 constexpr double kDipToTrust = 3.0;
 constexpr double kErrorToTrust = 1.6;  // levels; noise of 0.5 levels plus rounding gives about 0.5
 
+// Two stretches. Each of the four sizes (width and height, inner and outer)
+// has to stand out from both smaller and larger ones. Checked on 28 Switch 1
+// screenshots from two games: the ten with two stretches score 1.45 to 1.76,
+// with a weakest dip of 1.31 or more. Of the rest, those that reach the score
+// have a weakest dip of 1.21 or less, or explain too little of the picture.
+constexpr size_t kOuterTries = 4;
+constexpr size_t kInnerTries = 2;
+constexpr double kPieceExplained = 1.2;  // levels a piece may miss by and still count
+constexpr size_t kMinExplained = 20;     // pieces
+constexpr double kPairWeakestDip = 1.25;
+constexpr double kPairScore = 1.4;
+constexpr double kPairShare = 0.25;
+constexpr double kPairScoreToTrust = 2.0;
+constexpr double kPairErrorToTrust = 0.7;
+constexpr int kSteps[] = {5, 9, 14, 20, 27};  // how far away the compared sizes are
+
 double Cubic(double x, double b, double c) {
     x = std::fabs(x);
     if (x < 1.0) {
@@ -58,7 +74,7 @@ double Weight(StretchFilter filter, double x) {
 double ToLinear(double v) { return 255.0 * std::pow(std::max(v, 0.0) / 255.0, kGamma); }
 double FromLinear(double v) { return 255.0 * std::pow(std::max(v, 0.0) / 255.0, 1.0 / kGamma); }
 
-double Median(std::vector<double>& v) {
+double Median(std::vector<double> v) {
     const auto mid = v.begin() + static_cast<std::ptrdiff_t>(v.size() / 2);
     std::nth_element(v.begin(), mid, v.end());
     return *mid;
@@ -88,14 +104,14 @@ public:
     int Length() const { return length_; }
     bool TooFlat() const { return tiles_.size() < kMinTiles; }
 
-    // The median error over the pieces, so a HUD drawn at full size can't
-    // hide the world's size as long as it covers less than half of them.
-    // A model with more unknowns soaks up more of the noise, whatever the
-    // picture; dividing by sqrt(1 - low / high) takes that advantage away.
-    double Error(int low, StretchFilter filter, bool linearLight) const {
-        const LineStretch stretch(low, length_, filter);
+    size_t Pieces() const { return tiles_.size(); }
+
+    // What the stretch can't explain in each piece, adjusted as in Error.
+    std::vector<double> PieceErrors(const LineStretch& stretch, bool linearLight) const {
+        const int low = stretch.Low();
         std::vector<double> input(length_), drawn(low), again(length_), errors;
         errors.reserve(tiles_.size());
+        const double adjust = 1.0 / std::sqrt(1.0 - static_cast<double>(low) / length_);
         size_t tile = 0;
         for (size_t i = 0; i < lines_.size(); ++i) {
             if (tile >= tiles_.size() || tiles_[tile].line != static_cast<int>(i)) continue;
@@ -108,10 +124,18 @@ public:
                 for (int p = tiles_[tile].start; p < tiles_[tile].start + kTile; ++p) {
                     sum += std::fabs(line[p] - (linearLight ? FromLinear(again[p]) : again[p]));
                 }
-                errors.push_back(sum / kTile);
+                errors.push_back(sum / kTile * adjust);
             }
         }
-        return Median(errors) / std::sqrt(1.0 - static_cast<double>(low) / length_);
+        return errors;
+    }
+
+    // The median error over the pieces, so a HUD drawn at full size can't
+    // hide the world's size as long as it covers less than half of them.
+    // A model with more unknowns soaks up more of the noise, whatever the
+    // picture; dividing by sqrt(1 - low / high) takes that advantage away.
+    double Error(int low, StretchFilter filter, bool linearLight) const {
+        return Median(PieceErrors(LineStretch(low, length_, filter), linearLight));
     }
 
     // Sizes that stand out most from their neighbours, best first. One
@@ -181,6 +205,196 @@ private:
     std::vector<Tile> tiles_;  // in line order
 };
 
+// Looks for two stretches in a row. Bilinear is used for the search; the
+// filters are compared once the sizes are known.
+class PairSearch {
+public:
+    struct Pair {
+        int midWidth = 0, midHeight = 0, width = 0, height = 0;
+        double innerAcross = 0, innerDown = 0, outerAcross = 0, outerDown = 0;  // dips
+        double share = 0;
+        std::vector<size_t> piecesAcross, piecesDown;  // the ones the outer stretch explains
+
+        double Score() const {
+            return std::pow(innerAcross * innerDown * outerAcross * outerDown, 0.25);
+        }
+        double WeakestDip() const {
+            return std::min({innerAcross, innerDown, outerAcross, outerDown});
+        }
+        bool Found() const {
+            return width > 0 && WeakestDip() >= kPairWeakestDip && Score() >= kPairScore &&
+                   share >= kPairShare;
+        }
+    };
+
+    PairSearch(const AxisProbe& across, const AxisProbe& down) : across_(across), down_(down) {}
+
+    // A wrong size in between can fit part of a picture nearly as well as the
+    // right one, because the patterns of the two stretches repeat. The right
+    // one explains more of the picture, so that decides.
+    Pair Best() const {
+        const int high = down_.Length();
+        const double shape = static_cast<double>(across_.Length()) / high;
+        std::vector<double> errors;
+        const int from = high / 2;
+        for (int size = from; size <= high * 985 / 1000; ++size) {
+            errors.push_back(down_.Error(size, StretchFilter::Bilinear, false));
+        }
+        Pair best;
+        for (int mid : Tops(errors, from, kOuterTries)) {
+            if (mid < high * 6 / 10 || mid > high * 96 / 100) continue;
+            const int midWidth = static_cast<int>(std::lround(mid * shape));
+            const std::vector<size_t> piecesDown = Explained(down_, mid);
+            const std::vector<size_t> piecesAcross = Explained(across_, midWidth);
+            if (piecesDown.size() < kMinExplained || piecesAcross.size() < kMinExplained) continue;
+            for (Pair& pair : Inner(mid, midWidth, shape, piecesAcross, piecesDown)) {
+                if (pair.Score() * pair.share <= best.Score() * best.share) continue;
+                pair.piecesAcross = piecesAcross;
+                pair.piecesDown = piecesDown;
+                best = std::move(pair);
+            }
+        }
+        return best;
+    }
+
+    static double Error(const AxisProbe& axis, int mid, int low, const std::vector<size_t>& pieces,
+                        StretchFilter inner, StretchFilter outer) {
+        const LineStretch first(low, mid, inner);
+        // At full size there is no second stretch.
+        const std::vector<double> all = axis.PieceErrors(
+            mid == axis.Length() ? first : LineStretch(first, LineStretch(mid, axis.Length(), outer)),
+            false);
+        std::vector<double> kept;
+        kept.reserve(pieces.size());
+        for (size_t piece : pieces) kept.push_back(all[piece]);
+        return Median(std::move(kept));
+    }
+
+private:
+    static double Error(const AxisProbe& axis, int mid, int low, const std::vector<size_t>& pieces) {
+        return Error(axis, mid, low, pieces, StretchFilter::Bilinear, StretchFilter::Bilinear);
+    }
+
+    // How many times lower the error is than at the smaller sizes and at the
+    // larger ones, whichever is less. Errors fall steadily toward full size,
+    // so comparing with both sides keeps that slope from looking like a find.
+    static double BothSides(double error, const std::vector<double>& smaller,
+                            const std::vector<double>& larger) {
+        if (smaller.size() < 3 || larger.size() < 3) return 0.0;
+        return std::min(Median(smaller), Median(larger)) / std::max(error, 1e-6);
+    }
+
+    std::vector<double> Dips(const std::vector<double>& errors) const {
+        const int n = static_cast<int>(errors.size()), window = down_.Length() / 25;
+        std::vector<double> dips(errors.size()), smaller, larger;
+        for (int i = 0; i < n; ++i) {
+            smaller.clear();
+            larger.clear();
+            for (int k = 4; k <= window; ++k) {
+                if (i - k >= 0) smaller.push_back(errors[i - k]);
+                if (i + k < n) larger.push_back(errors[i + k]);
+            }
+            dips[i] = BothSides(errors[i], smaller, larger);
+        }
+        return dips;
+    }
+
+    // The sizes that stand out most, best first. errors[0] belongs to size from.
+    std::vector<int> Tops(const std::vector<double>& errors, int from, size_t count) const {
+        std::vector<double> dips = Dips(errors);
+        std::vector<int> tops;
+        while (tops.size() < count) {
+            const auto top = std::max_element(dips.begin(), dips.end());
+            if (top == dips.end() || *top <= 0.0) break;
+            const int i = static_cast<int>(top - dips.begin());
+            tops.push_back(from + i);
+            const int last = static_cast<int>(dips.size()) - 1;
+            for (int j = std::max(0, i - 3); j <= std::min(last, i + 3); ++j) dips[j] = 0.0;
+        }
+        return tops;
+    }
+
+    static std::vector<size_t> Explained(const AxisProbe& axis, int mid) {
+        const std::vector<double> errors =
+            axis.PieceErrors(LineStretch(mid, axis.Length(), StretchFilter::Bilinear), false);
+        std::vector<size_t> pieces;
+        for (size_t i = 0; i < errors.size(); ++i) {
+            if (errors[i] < kPieceExplained) pieces.push_back(i);
+        }
+        return pieces;
+    }
+
+    // The best drawn sizes for one size in between.
+    std::vector<Pair> Inner(int mid, int midWidth, double shape, const std::vector<size_t>& piecesAcross,
+                            const std::vector<size_t>& piecesDown) const {
+        const int from = mid / 2;
+        std::vector<double> errors;
+        for (int low = from; low <= mid * 975 / 1000; ++low) {
+            errors.push_back(Error(down_, mid, low, piecesDown));
+        }
+        const std::vector<double> dips = Dips(errors);
+        std::vector<Pair> pairs;
+        for (int height : Tops(errors, from, kInnerTries)) {
+            if (height > mid * 94 / 100) continue;
+            // Games round the width in their own way, so try the ones around it.
+            Pair pair;
+            double error = 1e9;
+            const int near = static_cast<int>(height * shape);
+            for (int width = near - 2; width <= near + 2; ++width) {
+                const double e = Error(across_, midWidth, width, piecesAcross);
+                if (e >= error) continue;
+                error = e;
+                pair.width = width;
+            }
+            pair.height = height;
+            pair.midWidth = midWidth;
+            pair.midHeight = mid;
+            pair.innerDown = dips[height - from];
+            pair.innerAcross = InnerDip(across_, midWidth, pair.width, error, shape, piecesAcross);
+            pair.outerDown = OuterDip(down_, mid, height, errors[height - from], 1.0, piecesDown);
+            pair.outerAcross = OuterDip(across_, midWidth, pair.width, error, shape, piecesAcross);
+            pair.share = std::sqrt(static_cast<double>(piecesAcross.size()) / across_.Pieces() *
+                                   piecesDown.size() / down_.Pieces());
+            pairs.push_back(std::move(pair));
+        }
+        return pairs;
+    }
+
+    // Steps grow with the axis, so they cover the same share of it.
+    static int Step(int step, double scale) { return static_cast<int>(std::lround(step * scale)); }
+
+    static double InnerDip(const AxisProbe& axis, int mid, int low, double error, double scale,
+                           const std::vector<size_t>& pieces) {
+        std::vector<double> smaller, larger;
+        for (int s : kSteps) {
+            const int step = Step(s, scale);
+            smaller.push_back(Error(axis, mid, low - step, pieces));
+            if (low + step < mid * 98 / 100) larger.push_back(Error(axis, mid, low + step, pieces));
+        }
+        return BothSides(error, smaller, larger);
+    }
+
+    static double OuterDip(const AxisProbe& axis, int mid, int low, double error, double scale,
+                           const std::vector<size_t>& pieces) {
+        std::vector<double> smaller, larger;
+        for (int s : kSteps) {
+            const int step = Step(s, scale);
+            if (mid - step > low * 102 / 100) smaller.push_back(Error(axis, mid - step, low, pieces));
+            larger.push_back(Error(axis, std::min(axis.Length(), mid + step), low, pieces));
+        }
+        return BothSides(error, smaller, larger);
+    }
+
+    const AxisProbe& across_;
+    const AxisProbe& down_;
+};
+
+// The stretch along one axis, whether the model has one or two.
+LineStretch AxisStretch(int low, int mid, int high, const StretchModel& model) {
+    if (!model.Twice()) return LineStretch(low, high, model.filter);
+    return LineStretch(LineStretch(low, mid, model.filter), LineStretch(mid, high, model.outerFilter));
+}
+
 // Runs one step over every column, then every row.
 template <typename Step>
 GrayImage Separable(const GrayImage& in, int width, int height, Step step) {
@@ -244,7 +458,34 @@ LineStretch::LineStretch(int low, int high, StretchFilter filter)
         }
         for (int k = 0; k < taps_; ++k) w[k] /= total;
     }
+    Factor();
+}
 
+LineStretch::LineStretch(const LineStretch& inner, const LineStretch& outer)
+    : low_(inner.low_), high_(outer.high_), taps_(1), first_(outer.high_) {
+    // The drawn pixels a captured pixel reads, by way of the size in between.
+    for (int i = 0; i < high_; ++i) {
+        const int from = outer.first_[i], to = from + outer.taps_ - 1;
+        taps_ = std::max(taps_, inner.first_[to] + inner.taps_ - inner.first_[from]);
+    }
+    weights_.resize(static_cast<size_t>(high_) * taps_);
+    factor_.resize(static_cast<size_t>(low_) * taps_);
+    for (int i = 0; i < high_; ++i) {
+        first_[i] = std::min(inner.first_[outer.first_[i]], low_ - taps_);
+        double* w = &weights_[static_cast<size_t>(i) * taps_];
+        for (int k = 0; k < outer.taps_; ++k) {
+            const int mid = outer.first_[i] + k;
+            const double a = outer.weights_[static_cast<size_t>(i) * outer.taps_ + k];
+            for (int j = 0; j < inner.taps_; ++j) {
+                w[inner.first_[mid] + j - first_[i]] +=
+                    a * inner.weights_[static_cast<size_t>(mid) * inner.taps_ + j];
+            }
+        }
+    }
+    Factor();
+}
+
+void LineStretch::Factor() {
     // factor_[r * taps_ + d] starts as U'U + lambda I at row r, column r - d
     // and becomes L there (D at d = 0).
     auto at = [this](int r, int d) -> double& {
@@ -298,8 +539,8 @@ void LineStretch::Recover(const double* high, double* low) const {
 }
 
 GrayImage RecoverImage(const GrayImage& captured, const StretchModel& model) {
-    const LineStretch down(model.height, captured.height, model.filter);
-    const LineStretch across(model.width, captured.width, model.filter);
+    const LineStretch down = AxisStretch(model.height, model.midHeight, captured.height, model);
+    const LineStretch across = AxisStretch(model.width, model.midWidth, captured.width, model);
     auto step = [&](bool column, const double* in, double* out) {
         (column ? down : across).Recover(in, out);
     };
@@ -308,8 +549,8 @@ GrayImage RecoverImage(const GrayImage& captured, const StretchModel& model) {
 }
 
 GrayImage EnlargeImage(const GrayImage& drawn, const StretchModel& model, int width, int height) {
-    const LineStretch down(drawn.height, height, model.filter);
-    const LineStretch across(drawn.width, width, model.filter);
+    const LineStretch down = AxisStretch(drawn.height, model.midHeight, height, model);
+    const LineStretch across = AxisStretch(drawn.width, model.midWidth, width, model);
     auto step = [&](bool column, const double* in, double* out) {
         (column ? down : across).Enlarge(in, out);
     };
@@ -317,12 +558,10 @@ GrayImage EnlargeImage(const GrayImage& drawn, const StretchModel& model, int wi
     return Mapped(Separable(Mapped(drawn, ToLinear), width, height, step), FromLinear);
 }
 
-GridReport FindNativeGrid(const GrayImage& captured) {
-    GridReport report;
-    if (captured.width < 128 || captured.height < 128) return report;
-    const AxisProbe across(captured, false), down(captured, true);
-    if (across.TooFlat() || down.TooFlat()) return report;
+namespace {
 
+GridReport FindOneStretch(const AxisProbe& across, const AxisProbe& down) {
+    GridReport report;
     const int width = across.BestSize(), height = down.BestSize();
     double errors[kStretchFilterCount];
     report.bestError = 1e9;
@@ -358,6 +597,52 @@ GridReport FindNativeGrid(const GrayImage& captured) {
     else if (stronger >= kDipToReport) report.verdict = GridVerdict::Uncertain;
     else report.verdict = GridVerdict::NotFound;
     return report;
+}
+
+GridReport DescribePair(const AxisProbe& across, const AxisProbe& down, const PairSearch::Pair& pair) {
+    GridReport report;
+    report.model.width = pair.width;
+    report.model.height = pair.height;
+    report.model.midWidth = pair.midWidth;
+    report.model.midHeight = pair.midHeight;
+    report.midDipAcross = pair.outerAcross;
+    report.midDipDown = pair.outerDown;
+    report.midShare = pair.share;
+    report.bestError = report.nextBestError = 1e9;
+    for (int f = 0; f < kStretchFilterCount * kStretchFilterCount; ++f) {
+        const StretchFilter inner = static_cast<StretchFilter>(f % kStretchFilterCount);
+        const StretchFilter outer = static_cast<StretchFilter>(f / kStretchFilterCount);
+        const double x =
+            PairSearch::Error(across, pair.midWidth, pair.width, pair.piecesAcross, inner, outer);
+        const double y =
+            PairSearch::Error(down, pair.midHeight, pair.height, pair.piecesDown, inner, outer);
+        if (x + y >= report.bestError) {
+            report.nextBestError = std::min(report.nextBestError, x + y);
+            continue;
+        }
+        report.nextBestError = report.bestError;
+        report.bestError = x + y;
+        report.across = {pair.width, x, pair.innerAcross};
+        report.down = {pair.height, y, pair.innerDown};
+        report.model.filter = inner;
+        report.model.outerFilter = outer;
+    }
+    const bool exact = pair.Score() >= kPairScoreToTrust &&
+                       std::max(report.across.error, report.down.error) <= kPairErrorToTrust;
+    report.verdict = exact ? GridVerdict::Recoverable : GridVerdict::Uncertain;
+    return report;
+}
+
+}  // namespace
+
+GridReport FindNativeGrid(const GrayImage& captured) {
+    if (captured.width < 128 || captured.height < 128) return {};
+    const AxisProbe across(captured, false), down(captured, true);
+    if (across.TooFlat() || down.TooFlat()) return {};
+    const GridReport one = FindOneStretch(across, down);
+    if (one.verdict == GridVerdict::Recoverable) return one;
+    const PairSearch::Pair pair = PairSearch(across, down).Best();
+    return pair.Found() ? DescribePair(across, down, pair) : one;
 }
 
 }  // namespace lumo
