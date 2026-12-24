@@ -12,24 +12,39 @@ def places(low, high, start, count, device):
 class Detail(nn.Module):
     """A few small layers on the small picture. Each of its pixels then gives a
     little curved patch, and every output pixel blends the four patches around
-    it. So one model fits every drawn size, and most work is on the small picture."""
+    it. So one model fits every drawn size, and most work is on the small picture.
 
-    def __init__(self, channels=8, layers=2, terms=8):
+    pack=2 handles two by two pixels at a time: a quarter of the places to work
+    out, so each can have more channels for the same cost."""
+
+    def __init__(self, channels=8, layers=2, terms=8, pack=1):
         super().__init__()
-        self.terms = terms
-        self.first = nn.Conv2d(1, channels, 5, padding=2, padding_mode="replicate")
+        self.terms, self.pack = terms, pack
+        width = 3 if pack > 1 else 5
+        self.first = nn.Conv2d(pack * pack, channels, width, padding=width // 2, padding_mode="replicate")
         self.mid = nn.ModuleList(
             nn.Conv2d(channels, channels, 3, padding=1, padding_mode="replicate") for _ in range(layers))
-        self.last = nn.Conv2d(channels, terms, 3, padding=1, padding_mode="replicate")
+        self.last = nn.Conv2d(channels, terms * pack * pack, 3, padding=1, padding_mode="replicate")
         nn.init.zeros_(self.last.weight)
         nn.init.zeros_(self.last.bias)
 
+    def cost(self):
+        """Multiplications for each pixel of the small picture."""
+        return sum(p.numel() for n, p in self.named_parameters() if n.endswith("weight")) / self.pack ** 2
+
     def forward(self, small, ys, xs, base):
         """small [b,1,h,w]; ys [b,H] and xs [b,W]: places in small; base [b,1,H,W]."""
-        f = F.relu(self.first(small - 0.5))
+        inside = small - 0.5
+        if self.pack > 1:
+            high, wide = small.shape[2:]
+            inside = F.pad(inside, (0, -wide % self.pack, 0, -high % self.pack), mode="replicate")
+            inside = F.pixel_unshuffle(inside, self.pack)
+        f = F.relu(self.first(inside))
         for conv in self.mid:
             f = F.relu(conv(f)) + f
         patch = self.last(f)
+        if self.pack > 1:
+            patch = F.pixel_shuffle(patch, self.pack)[:, :, : small.shape[2], : small.shape[3]]
         b, _, h, w = patch.shape
         y0, x0 = ys.floor().long(), xs.floor().long()
         batch = torch.arange(b, device=small.device)[:, None, None]
@@ -79,6 +94,19 @@ def easu(small, ys, xs):
         total, weights = total + at(ox, oy) * k, weights + k
     near = torch.stack([at(0, 0), at(1, 0), at(0, 1), at(1, 1)])
     return torch.maximum(torch.minimum(total / weights, near.amax(0)), near.amin(0))[:, None]
+
+
+def linear(small, ys, xs):
+    """Plain bilinear enlarging, which costs almost nothing. Same arguments as easu."""
+    b, _, h, w = small.shape
+    batch = torch.arange(b, device=small.device)[:, None, None]
+    y0, x0 = ys.floor().long(), xs.floor().long()
+    v, u = (ys - y0)[:, :, None], (xs - x0)[:, None, :]
+    at = lambda ox, oy: small[:, 0][batch, (y0 + oy).clamp(0, h - 1)[:, :, None], (x0 + ox).clamp(0, w - 1)[:, None, :]]
+    return ((at(0, 0) * (1 - u) + at(1, 0) * u) * (1 - v) + (at(0, 1) * (1 - u) + at(1, 1) * u) * v)[:, None]
+
+
+BASES = {"easu": easu, "linear": linear}
 
 
 def cross(p):

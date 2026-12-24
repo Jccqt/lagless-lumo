@@ -14,7 +14,7 @@ import torch.nn.functional as F
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # Python without an installer leaves this out
 from data import HEIGHTS, Pairs, half_size, pictures
-from model import Detail, easu, places, today, trust
+from model import BASES, Detail, easu, places, today, trust
 
 
 def psnr(a, b):
@@ -43,7 +43,7 @@ def whole(pairs):
 
 
 @torch.no_grad()
-def test(net, sets):
+def test(net, sets, base_name="easu"):
     rows = {}
     for pairs in sets:
         for i in range(0, len(pairs.solved), 4):
@@ -54,7 +54,8 @@ def test(net, sets):
             keep = trust(cap, model)
             out = {"captured": cap, "today": today(cap, model, base)}
             if net:
-                out["model"] = (cap + keep * (net(solved, ys, xs, base) - cap)).clamp(0, 1)
+                under = BASES[base_name](solved, ys, xs)
+                out["model"] = (cap + keep * (net(solved, ys, xs, under) - cap)).clamp(0, 1)
             for name, p in out.items():
                 p = (p * 255).round() / 255
                 rows.setdefault(name, []).append((psnr(p, truth), ssim(p, truth), edges(p, truth)))
@@ -75,6 +76,8 @@ def main():
     a.add_argument("--channels", type=int, default=8)
     a.add_argument("--layers", type=int, default=2)
     a.add_argument("--terms", type=int, default=8)
+    a.add_argument("--pack", type=int, default=1, help="2: work on two by two pixels at a time")
+    a.add_argument("--base", choices=sorted(BASES), default="easu", help="the enlarged picture the model corrects")
     a.add_argument("--skip", type=int, default=1, help="use every n-th drawn size, for a quick check")
     a.add_argument("--seed", type=int, default=0)
     a.add_argument("--device", default="cuda")
@@ -91,8 +94,8 @@ def main():
     print(f"{len(names)} pictures to train on, {len(held)} to test on, {time.time() - began:.0f} s to prepare",
           flush=True)
 
-    net = Detail(o.channels, o.layers, o.terms).to(o.device)
-    print("numbers in the model:", sum(p.numel() for p in net.parameters()))
+    net = Detail(o.channels, o.layers, o.terms, o.pack).to(o.device)
+    print(f"numbers in the model: {sum(p.numel() for p in net.parameters())}, cost {net.cost():.0f}")
     best = torch.optim.Adam(net.parameters(), 3e-3)
     plan = torch.optim.lr_scheduler.OneCycleLR(best, 3e-3, o.steps, pct_start=0.05)
     size, batch, margin = 64, 24, 6
@@ -116,20 +119,20 @@ def main():
             ys, xs = px - sx, py - sy
         else:
             ys, xs = py - sy, px - sx
-        got = cap + trust(cap, model) * (net(small, ys, xs, easu(small, ys, xs)) - cap)
+        got = cap + trust(cap, model) * (net(small, ys, xs, BASES[o.base](small, ys, xs)) - cap)
         miss = got - truth
         loss = (miss ** 2 + 1e-6).sqrt().mean() + 0.5 * (miss.diff(dim=-1).abs().mean() + miss.diff(dim=-2).abs().mean())
         best.zero_grad(set_to_none=True)
         loss.backward()
         best.step()
         plan.step()
-        if step % 1000 == 0:
+        if step % max(1000, o.steps // 6) == 0:
             print(f"step {step}: {loss.item():.5f}, {time.time() - began:.0f} s", flush=True)
-    seen, unseen = test(net, sets[:: len(sets) // 3]), test(net, tests)
+    seen, unseen = test(net, sets[:: len(sets) // 3], o.base), test(net, tests, o.base)
     show("trained on", seen)
     show("never seen", unseen)
     torch.save({"options": vars(o), "weights": {k: v.cpu() for k, v in net.state_dict().items()},
-                "seen": seen, "unseen": unseen}, o.out)
+                "seen": seen, "unseen": unseen, "cost": net.cost()}, o.out)
     print(f"done in {time.time() - began:.0f} s", flush=True)
 
 
