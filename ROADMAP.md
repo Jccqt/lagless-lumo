@@ -383,7 +383,7 @@ on a GTX 1660 Ti and Ryzen 5 3600, with the same screenshots:
 The detection limits were set on these same screenshots, so this is not an independent test.
 
 **First live play, measured** on December 24, 2026 with the same build and PC: about 12 minutes through a
-capture card, 7 of them with Unstretch on. Then eight new screenshots from that session, which played no
+capture card, about 8 of them with Unstretch on. Then eight new screenshots from that session, which played no
 part in setting the limits.
 
 | Check | Result |
