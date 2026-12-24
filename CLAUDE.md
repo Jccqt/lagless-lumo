@@ -17,7 +17,8 @@ beside them as an opt-in Labs feature. Replace one only when the user asks and t
   missing, push the topic branch and use the
   [Windows workflow](.github/workflows/build.yml), which builds and tests every push.
 - Say where a result came from: local build, GitHub build, WARP or a real GPU.
-- Put datasets, Python environments and training output on a drive with room, outside Git.
+- Put video datasets, Python environments and training output on a drive with room, outside Git.
+  Approved screenshots go in [training/screenshots](training/screenshots/README.md).
 
 ## Be exact about evidence
 
