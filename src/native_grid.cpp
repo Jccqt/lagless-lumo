@@ -32,6 +32,11 @@ constexpr size_t kOuterTries = 4;
 constexpr size_t kInnerTries = 2;
 constexpr double kPieceExplained = 1.2;  // levels a piece may miss by and still count
 constexpr size_t kMinExplained = 20;     // pieces
+// The last stretch also has to show by itself. A sharp picture drawn at full
+// size can seem to have two stretches when both take away the same number of
+// pixels, because their patterns then line up. Such a size stands out 1.14
+// times at most on its own (12 made-up scenes); the ten real ones reach 1.31.
+constexpr double kOuterAloneDip = 1.2;
 constexpr double kPairWeakestDip = 1.25;
 constexpr double kPairScore = 1.4;
 constexpr double kPairShare = 0.25;
@@ -240,9 +245,11 @@ public:
         for (int size = from; size <= high * 985 / 1000; ++size) {
             errors.push_back(down_.Error(size, StretchFilter::Bilinear, false));
         }
+        const std::vector<double> dips = Dips(errors);
         Pair best;
-        for (int mid : Tops(errors, from, kOuterTries)) {
+        for (int mid : Tops(dips, from, kOuterTries)) {
             if (mid < high * 6 / 10 || mid > high * 96 / 100) continue;
+            if (dips[mid - from] < kOuterAloneDip) continue;
             const int midWidth = static_cast<int>(std::lround(mid * shape));
             const std::vector<size_t> piecesDown = Explained(down_, mid);
             const std::vector<size_t> piecesAcross = Explained(across_, midWidth);
@@ -299,9 +306,8 @@ private:
         return dips;
     }
 
-    // The sizes that stand out most, best first. errors[0] belongs to size from.
-    std::vector<int> Tops(const std::vector<double>& errors, int from, size_t count) const {
-        std::vector<double> dips = Dips(errors);
+    // The sizes that stand out most, best first. dips[0] belongs to size from.
+    static std::vector<int> Tops(std::vector<double> dips, int from, size_t count) {
         std::vector<int> tops;
         while (tops.size() < count) {
             const auto top = std::max_element(dips.begin(), dips.end());
@@ -334,7 +340,7 @@ private:
         }
         const std::vector<double> dips = Dips(errors);
         std::vector<Pair> pairs;
-        for (int height : Tops(errors, from, kInnerTries)) {
+        for (int height : Tops(dips, from, kInnerTries)) {
             if (height > mid * 94 / 100) continue;
             // Games round the width in their own way, so try the ones around it.
             Pair pair;

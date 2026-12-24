@@ -32,6 +32,20 @@ With `--out`, each screenshot where a size was found gets two grayscale pictures
 is the smaller picture. `-leftover.png` shows what didn't fit, made 8 times brighter. A HUD drawn
 at full size should appear there while the game world stays dark.
 
+### Games that stretch twice
+
+Some games draw the world small, stretch it to a middle size, then stretch that to 1080p. When one
+stretch doesn't explain a picture, the tool looks for two and prints the middle size as well:
+
+```text
+drawn at 1216x684, bilinear
+stretched twice: to 1728x972, then to full size, bilinear
+```
+
+The line below it says how far the middle size stands out and how much of the detail it explains.
+Menus and text drawn at full size make up the rest, and the tool leaves them out of the search.
+`-recovered.png` then has both stretches undone.
+
 One screenshot proves little. Trust a size when most scenes of a game agree on it. Games with
 dynamic resolution can change size from scene to scene.
 
@@ -42,10 +56,10 @@ close to 1080 fit almost any picture.
 
 ## Limits
 
-- **It gives the wrong verdict on games that stretch twice.** Final Fantasy Resonance on Switch 1 draws at a
-  changing size, stretches that to 1728 × 972, then to 1080p. This version assumes one stretch. On 12
-  screenshots it reported no plain stretch in nine and an inexact size in three. Don't rule a game out on
-  this tool's word until it can check for two.
+- The two-stretch search assumes both filters are bilinear or close to it, on stored values. Its limits were
+  set on 28 screenshots from two games, so they may need adjusting for others.
+- A picture that is mostly text or a bright flash can hide both sizes. Check that most scenes agree on the
+  middle size.
 - It checks brightness only. NV12 and YUY2 store less color detail.
 - It assumes the picture fills the whole capture. Crop black bars first.
 - It knows bilinear, Catmull-Rom, Mitchell and Lanczos-3 filters, on stored values or in linear

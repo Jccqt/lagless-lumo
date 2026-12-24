@@ -298,6 +298,8 @@ int main(int argc, char** argv) {
     if (group("twice-584")) TestTwoStretches(584, 972, false);
     if (group("twice-684")) TestTwoStretches(684, 972, false);
     if (group("twice-778")) TestTwoStretches(778, 972, false);
+    // Both stretches take away 180 lines, so their patterns line up.
+    if (group("twice-720")) TestTwoStretches(720, 900, false);
     if (group("twice-hud")) TestTwoStretches(684, 972, true);
     if (group("overlay")) {
         TestNoiseAndWrongFilter();
