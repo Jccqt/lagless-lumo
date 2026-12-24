@@ -12,10 +12,14 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "video_capture.h"
 
 namespace lumo {
+
+// Writes 24-bit BGR pixels as a PNG file. Needs COM on this thread.
+bool WritePng(const std::wstring& path, const std::vector<uint8_t>& bgr, UINT width, UINT height);
 
 class ScreenshotSaver {
 public:

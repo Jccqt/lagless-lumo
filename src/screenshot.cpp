@@ -12,8 +12,6 @@ namespace lumo {
 
 using Microsoft::WRL::ComPtr;
 
-namespace {
-
 bool WritePng(const std::wstring& path, const std::vector<uint8_t>& bgr, UINT width, UINT height) {
     ComPtr<IWICImagingFactory> factory;
     if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
@@ -42,8 +40,6 @@ bool WritePng(const std::wstring& path, const std::vector<uint8_t>& bgr, UINT wi
     if (!ok) DeleteFileW(path.c_str());
     return ok;
 }
-
-}  // namespace
 
 void ScreenshotSaver::Start(HWND window, UINT message) {
     if (thread_.joinable()) return;

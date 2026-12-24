@@ -1,6 +1,7 @@
 #include "self_test.h"
 
 #include <d3d11.h>
+#include <wincodec.h>
 #include <windows.h>
 #include <wrl/client.h>
 
@@ -18,6 +19,7 @@
 #include "log.h"
 #include "renderer.h"
 #include "restorer.h"
+#include "screenshot.h"
 #include "shader_compile.h"
 #include "unstretch.h"
 #include "upscaler.h"
@@ -682,34 +684,150 @@ void TestFsr1(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11VertexSh
     up.Shutdown();
 }
 
-}  // namespace
-
-int RunSelfTest(bool onGpu) {
+struct Gpu {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
-    const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-    HRESULT hr = D3D11CreateDevice(nullptr, onGpu ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP,
-                                   nullptr, 0, &level, 1,
-                                   D3D11_SDK_VERSION, &device, nullptr, &context);
-    if (FAILED(hr)) {
-        ConsolePrint(L"Self-test: could not start the graphics device: " + HrToString(hr) + L"\n");
-        return 1;
-    }
-
-    ComPtr<ID3DBlob> vsCode = CompileEmbedded("frame_gen.hlsl", "FullscreenVS", "vs_5_0");
     ComPtr<ID3D11VertexShader> vs;
+    ComPtr<ID3D11SamplerState> sampler;
+};
+
+// The software GPU, or the PC's own graphics card.
+bool StartGpu(bool hardware, Gpu& gpu) {
+    const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
+    const HRESULT hr = D3D11CreateDevice(
+        nullptr, hardware ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP, nullptr, 0, &level, 1,
+        D3D11_SDK_VERSION, &gpu.device, nullptr, &gpu.context);
+    if (FAILED(hr)) {
+        ConsolePrint(L"Could not start the graphics device: " + HrToString(hr) + L"\n");
+        return false;
+    }
+    ComPtr<ID3DBlob> vsCode = CompileEmbedded("frame_gen.hlsl", "FullscreenVS", "vs_5_0");
     D3D11_SAMPLER_DESC sd = {};
     sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
     sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
     sd.MaxLOD = D3D11_FLOAT32_MAX;
-    ComPtr<ID3D11SamplerState> sampler;
     if (!vsCode ||
-        FAILED(device->CreateVertexShader(vsCode->GetBufferPointer(), vsCode->GetBufferSize(),
-                                          nullptr, &vs)) ||
-        FAILED(device->CreateSamplerState(&sd, &sampler))) {
-        ConsolePrint(L"Self-test: could not set up the basic shaders. See the log.\n");
+        FAILED(gpu.device->CreateVertexShader(vsCode->GetBufferPointer(), vsCode->GetBufferSize(),
+                                              nullptr, &gpu.vs)) ||
+        FAILED(gpu.device->CreateSamplerState(&sd, &gpu.sampler))) {
+        ConsolePrint(L"Could not set up the basic shaders. See the log.\n");
+        return false;
+    }
+    return true;
+}
+
+bool LoadPicture(const std::wstring& path, std::vector<uint8_t>& rgba, UINT& width, UINT& height) {
+    ComPtr<IWICImagingFactory> wic;
+    ComPtr<IWICBitmapDecoder> decoder;
+    ComPtr<IWICBitmapFrameDecode> frame;
+    ComPtr<IWICFormatConverter> converter;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(&wic))) ||
+        FAILED(wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
+                                              WICDecodeMetadataCacheOnDemand, &decoder)) ||
+        FAILED(decoder->GetFrame(0, &frame)) || FAILED(wic->CreateFormatConverter(&converter)) ||
+        FAILED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppRGBA,
+                                     WICBitmapDitherTypeNone, nullptr, 0.0,
+                                     WICBitmapPaletteTypeCustom)) ||
+        FAILED(converter->GetSize(&width, &height)) || width == 0 || height == 0 || width > 1920 ||
+        height > 1080) {
+        return false;
+    }
+    rgba.resize(static_cast<size_t>(width) * height * 4);
+    return SUCCEEDED(converter->CopyPixels(nullptr, width * 4, static_cast<UINT>(rgba.size()),
+                                           rgba.data()));
+}
+
+double MsSince(LONGLONG start) {
+    LARGE_INTEGER now, frequency;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&frequency);
+    return static_cast<double>(now.QuadPart - start) * 1000.0 / static_cast<double>(frequency.QuadPart);
+}
+
+int UnstretchPicture(const std::wstring& in, const std::wstring& out) {
+    std::vector<uint8_t> rgba;
+    UINT width = 0, height = 0;
+    if (!LoadPicture(in, rgba, width, height)) {
+        Note(L"Could not read a picture of at most 1920x1080 from %s", in.c_str());
         return 1;
     }
+    std::vector<uint8_t> luma(static_cast<size_t>(width) * height);
+    for (size_t i = 0; i < luma.size(); ++i) {
+        luma[i] = static_cast<uint8_t>(0.2126 * rgba[i * 4] + 0.7152 * rgba[i * 4 + 1] +
+                                       0.0722 * rgba[i * 4 + 2] + 0.5);
+    }
+    // Three frames: the first find, the check, then following it.
+    LARGE_INTEGER start;
+    QueryPerformanceCounter(&start);
+    StretchLines lines;
+    SampleStretchLines(luma.data(), static_cast<int>(width), static_cast<int>(width),
+                       static_cast<int>(height), 1, lines);
+    const double sampleMs = MsSince(start.QuadPart);
+    LiveStretchFinder finder;
+    double ms[3] = {};
+    for (double& took : ms) {
+        QueryPerformanceCounter(&start);
+        finder.Update(lines);
+        took = MsSince(start.QuadPart);
+    }
+    const StretchSizes sizes = finder.Current();
+    Note(L"Copying lines took %.2f ms; measuring took %.0f, %.0f and %.0f ms on another thread's time.",
+         sampleMs, ms[0], ms[1], ms[2]);
+    if (!sizes.Known()) {
+        Note(L"No two stretches found, so the picture would be left alone.");
+        return 3;
+    }
+    Note(L"Drawn at %dx%d, stretched to %dx%d, then to %ux%u.", sizes.width, sizes.height,
+         sizes.midWidth, sizes.midHeight, width, height);
+
+    Gpu gpu;
+    ComPtr<ID3D11Texture2D> inTex, outTex;
+    ComPtr<ID3D11ShaderResourceView> inSrv, outSrv;
+    ComPtr<ID3D11RenderTargetView> outRtv;
+    if (!StartGpu(true, gpu) || !MakeRgb(gpu.device.Get(), rgba, width, height, inTex, inSrv) ||
+        !MakeRgb(gpu.device.Get(), {}, width, height, outTex, outSrv) ||
+        FAILED(gpu.device->CreateRenderTargetView(outTex.Get(), nullptr, &outRtv))) {
+        return 1;
+    }
+    Unstretcher unstretcher;
+    unstretcher.Init(gpu.device.Get(), gpu.context.Get(), gpu.vs.Get(), gpu.sampler.Get());
+    QueryPerformanceCounter(&start);
+    const auto plan = MakeUnstretchPlan(sizes, static_cast<int>(width), static_cast<int>(height));
+    Note(L"Working out the tables took %.0f ms, also on the other thread.", MsSince(start.QuadPart));
+    if (!unstretcher.Run(inSrv.Get(), width, height, plan, outRtv.Get())) return 1;
+    const auto got = ReadBack(gpu.device.Get(), gpu.context.Get(), outTex.Get(), width, height);
+    unstretcher.Shutdown();
+    if (got.empty()) return 1;
+    std::vector<uint8_t> bgr(luma.size() * 3);
+    double change = 0.0;
+    size_t kept = 0;
+    for (size_t i = 0; i < luma.size(); ++i) {
+        for (size_t c = 0; c < 3; ++c) bgr[i * 3 + c] = got[i * 4 + 2 - c];
+        const int d = std::abs(static_cast<int>(got[i * 4 + 1]) - rgba[i * 4 + 1]);
+        change += d;
+        kept += d == 0;
+    }
+    Note(L"Changed the picture by %.2f levels on average; %.0f%% of it is as captured.",
+         change / static_cast<double>(luma.size()),
+         100.0 * static_cast<double>(kept) / static_cast<double>(luma.size()));
+    return WritePng(out, bgr, width, height) ? 0 : 1;
+}
+
+}  // namespace
+
+int RunUnstretchPicture(const std::wstring& in, const std::wstring& out) {
+    if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 1;
+    const int code = UnstretchPicture(in, out);
+    ConsolePrint(report);
+    CoUninitialize();
+    return code;
+}
+
+int RunSelfTest(bool onGpu) {
+    Gpu gpu;
+    if (!StartGpu(onGpu, gpu)) return 1;
+    const auto& [device, context, vs, sampler] = gpu;
 
     Expect(CheckRendererShaders(), L"Renderer: the video shaders compile (NV12, YUY2, RGB)");
     TestSmoothMode(device.Get(), context.Get(), vs.Get(), sampler.Get(), 8, 0, true);

@@ -816,7 +816,7 @@ ResizeTable EnlargeTable(int drawn, int mid, int full) {
     for (int i = 0; i < full; ++i) {
         t.first[i] = stretch.First(i);
         for (int k = 0; k < std::min(stretch.Taps(), kEnlargeTaps); ++k) {
-            t.weights[static_cast<size_t>(i) * kEnlargeTaps + k] = static_cast<float>(stretch.Weight(i, k));
+            t.weights[static_cast<size_t>(i) * kEnlargeTaps + k] = static_cast<float>(stretch.TapWeight(i, k));
         }
     }
     return t;

@@ -56,6 +56,7 @@ twice.
 | [Screenshot](#take-a-screenshot) | | P | Recording | |
 | [Upscaling](#upscaling) | Off | | Labs | `Upscaler` |
 | [Restore](#restore) | Off | | Labs | `Restore` |
+| [Unstretch](#unstretch) | Off | | Labs | `Unstretch` |
 | [Smooth mode](#smooth-mode) | Off | | Labs | `SmoothMode` |
 | [Smooth mode: fluid look](#smooth-mode-fluid-look) | Off (clean) | | Labs | `SmoothLook` |
 | [Smooth mode: precise motion](#smooth-mode-precise-motion) | On | | Labs | `SmoothMotion` |
@@ -314,6 +315,27 @@ it, and it works out where the console's stretch pattern lines up in your pictur
   (when the window is bigger than the video).
 - **Settings file:** `Restore=1`.
 - **Command line:** `--restore`.
+
+### Unstretch
+
+**What it does:** makes games like Final Fantasy Resonance look sharper. That game draws its world at
+a size that keeps changing, stretches it to 1728 × 972, then stretches that to 1080p. Each stretch
+blurs the picture. Unstretch measures both sizes while you play, works the small picture back out
+and enlarges it once, with the edge-aware filter from FSR 1.
+
+- **Default:** off. This is new, so compare it with the setting off.
+- **It needs a few seconds of play.** It measures a detailed scene twice before it starts, then
+  follows the game when the size changes. The log says what it found and when it lets go.
+- **Menus and text stay as they are** when the game draws them at full size on top.
+- **Other games:** when it doesn't find two stretches, it leaves the picture alone. A game that
+  stretches once from 720p needs [Restore](#restore) instead.
+- **It can't add detail the game never drew,** and smooth areas can gain a little grain.
+- **Effect on delay:** no frames wait for it. The measuring runs on the processor in the background,
+  and the sharpening is graphics card work on each new frame. The log shows how long that takes.
+- **Works with:** Smooth mode and FSR 1. With Restore also on, Unstretch goes first and Restore only
+  runs while Unstretch has found nothing.
+- **Settings file:** `Unstretch=1`.
+- **Command line:** `--unstretch`.
 
 ### Smooth mode
 

@@ -103,6 +103,8 @@ Options given here override them for this run only.
   --unstretch             Start with Unstretch on (sharper games that stretch their picture twice).
   --self-test             Test the upscaler and Smooth mode on made-up pictures, then exit.
   --self-test-gpu         The same on this PC's graphics card, with its timing.
+  --unstretch-picture <in.png> <out.png>
+                          Run Unstretch on a saved screenshot, then exit.
   --help                  Show this help.
 
 Keys (the defaults; change them in Settings > Hotkeys):
@@ -228,6 +230,14 @@ bool ParseOptions(Options& o, std::wstring& error) {
             o.restore = true;
         } else if (arg == L"--unstretch") {
             o.unstretch = true;
+        } else if (arg == L"--unstretch-picture") {
+            if (i + 2 < argc) {
+                o.unstretchIn = argv[++i];
+                o.unstretchOut = argv[++i];
+            } else {
+                error = L"--unstretch-picture needs two file names";
+                ok = false;
+            }
         } else if (arg == L"--self-test") {
             o.selfTest = true;
         } else if (arg == L"--self-test-gpu") {

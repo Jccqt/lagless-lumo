@@ -51,7 +51,7 @@ public:
     void Recover(const double* high, double* low) const;
     int Taps() const { return taps_; }
     int First(int high) const { return first_[high]; }
-    double Weight(int high, int tap) const {
+    double TapWeight(int high, int tap) const {
         return weights_[static_cast<size_t>(high) * taps_ + tap];
     }
 

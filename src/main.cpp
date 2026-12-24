@@ -114,6 +114,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         return code;
     }
 
+    if (!options.unstretchIn.empty()) {
+        const int code = lumo::RunUnstretchPicture(options.unstretchIn, options.unstretchOut);
+        lumo::LogShutdown();
+        return code;
+    }
+
     HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     if (FAILED(hr)) {
         lumo::Log(L"COM failed to start: %s", lumo::HrToString(hr).c_str());
