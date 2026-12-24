@@ -22,7 +22,9 @@ The main priority is low delay from capture to display.
   60 fps. Keep a portable D3D11 path when vendor-specific acceleration is unavailable.
 - Use only real frames for motion and reconstruction history. Reset temporal state on signal
   loss, cuts and incompatible format changes. Drop late synthetic frames before delaying live video.
-- Keep private gameplay footage, logs, local settings and build output out of commits.
+- Keep private gameplay footage, logs, local settings and build output out of commits. Screenshots
+  the owner has approved for training go in [training/screenshots](training/screenshots/README.md),
+  one folder per game.
   For Restore weights, follow the [training and export instructions](tools/restore/README.md).
 
 ## Verify the change

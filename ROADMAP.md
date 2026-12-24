@@ -299,7 +299,8 @@ than brightness, so solve for brightness only. Use Restore or the original pictu
 #### First real captures: Final Fantasy Resonance
 
 Twelve 1920 × 1080 Switch 1 screenshots, saved by Lumo on December 23, 2026 with enhancements off.
-**These numbers are measured**, with one-off scripts that are not in the repository. The screenshots stay private.
+**These numbers are measured**, with one-off scripts that are not in the repository. The pictures are in
+[training/screenshots](training/screenshots/final-fantasy-resonance).
 
 | Check | Result |
 | --- | --- |
@@ -484,7 +485,8 @@ content-specific fine-tuning.
    capture noise, compression, overlays and repeat patterns. Include clean identity examples.
 2. Split by game before sampling patches. Keep the two priority games in regression testing
    and keep separate unseen games for final evaluation. Record data provenance, split, seed,
-   model version and degradation settings. Keep private game footage outside Git.
+   model version and degradation settings. Keep private game footage outside Git. Approved
+   screenshots are in [training/screenshots](training/screenshots/README.md).
 3. Train on sequences. Use available real middle images as interpolation targets. Optimize
    the following loss with positive weights selected on validation clips.
 

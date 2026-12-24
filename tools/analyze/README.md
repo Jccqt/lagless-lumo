@@ -53,4 +53,5 @@ close to 1080 fit almost any picture.
 - Thresholds were set on made-up pictures. Real captures may show they need adjusting.
 
 The math and its tests are in [native_grid.h](../../src/native_grid.h) and
-[native_grid_test.cpp](../../tests/native_grid_test.cpp). Keep game screenshots out of Git.
+[native_grid_test.cpp](../../tests/native_grid_test.cpp). Screenshots to try it on are in
+[training/screenshots](../../training/screenshots/README.md).

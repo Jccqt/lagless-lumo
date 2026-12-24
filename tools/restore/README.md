@@ -4,7 +4,7 @@ Restore is a small neural network (Anime4K-style: 6 layers of 4 channels, about 
 multiply-adds per pixel) that undoes the blur of the Switch stretching a 720p game to 1080p.
 
 - `train.py` trains it from 1080p frames captured from a 720p game (see the comments there for
-  how the training pairs are made). No game footage is kept in this repository.
+  how the training pairs are made). The frames it was trained on are not in this repository.
 - `restore_weights.npz` holds the trained weights the app uses.
 - `export_hlsl.py` turns the weights into `src/shaders/restore.hlsl` and
   `src/restore_weights.inc` (the same weights for the self-test's CPU reference).
