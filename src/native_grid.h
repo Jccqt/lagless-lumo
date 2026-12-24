@@ -1,7 +1,7 @@
 // Finds the size a game drew its picture at before the console enlarged it,
 // and solves for that smaller picture. Used by the offline analyzer in
-// tools/analyze; the live viewer doesn't use it. Plain C++ with no Windows
-// parts, so it can be tested anywhere.
+// tools/analyze and, on a background thread, by Unstretch (unstretch.h).
+// Plain C++ with no Windows parts, so it can be tested anywhere.
 //
 // An enlargement with a fixed filter is a set of linear equations y = U x:
 // y is the captured line, x the line the game drew, U the filter's weights.
@@ -14,6 +14,9 @@
 // y = U2 U1 x, so the same solve undoes both at once.
 #pragma once
 
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
 #include <vector>
 
 namespace lumo {
@@ -39,14 +42,21 @@ class LineStretch {
 public:
     LineStretch(int low, int high, StretchFilter filter);
     // Two stretches in a row, inner first. inner must end at outer's low size.
-    LineStretch(const LineStretch& inner, const LineStretch& outer);
+    // A larger lambda gives a slightly softer result with less grain.
+    LineStretch(const LineStretch& inner, const LineStretch& outer, double lambda = kExactLambda);
+    static constexpr double kExactLambda = 1e-4;
     int Low() const { return low_; }
     void Enlarge(const double* low, double* high) const;
     // The line that, enlarged again, comes closest to high.
     void Recover(const double* high, double* low) const;
+    int Taps() const { return taps_; }
+    int First(int high) const { return first_[high]; }
+    double Weight(int high, int tap) const {
+        return weights_[static_cast<size_t>(high) * taps_ + tap];
+    }
 
 private:
-    void Factor();
+    void Factor(double lambda);
 
     int low_, high_, taps_;
     std::vector<int> first_;       // per captured pixel: the first drawn pixel it reads
@@ -97,5 +107,61 @@ struct GridReport {
 // Tries every size from half to 96% of the picture's, on lines spread over it.
 // If one stretch doesn't explain the picture, looks for two in a row.
 GridReport FindNativeGrid(const GrayImage& captured);
+
+// --- For the live picture ---
+
+// The sizes of a picture stretched twice: drawn, then in between.
+struct StretchSizes {
+    int width = 0, height = 0;
+    int midWidth = 0, midHeight = 0;
+    bool Known() const { return height > 0; }
+    bool operator==(const StretchSizes& o) const {
+        return width == o.width && height == o.height && midWidth == o.midWidth &&
+               midHeight == o.midHeight;
+    }
+    bool operator!=(const StretchSizes& o) const { return !(*this == o); }
+};
+
+// A few lines of one frame's brightness: enough to find the sizes, and small
+// enough to copy without holding up the picture.
+struct StretchLines {
+    int width = 0, height = 0;
+    int rowCount = 0, columnCount = 0;
+    std::vector<uint8_t> rows, columns;
+};
+// step: bytes from one brightness value to the next (NV12 1, YUY2 2).
+void SampleStretchLines(const uint8_t* plane, std::ptrdiff_t pitch, int width, int height, int step,
+                        StretchLines& out);
+
+// Follows the sizes from frame to frame. The first find takes a second or two
+// of work and has to repeat before it counts. After that the size in between
+// is known, so a new drawn size takes a fraction of a second.
+class LiveStretchFinder {
+public:
+    // cancel, if given, makes a running Update return early.
+    explicit LiveStretchFinder(const std::atomic<bool>* cancel = nullptr) : cancel_(cancel) {}
+    const StretchSizes& Update(const StretchLines& lines);
+    const StretchSizes& Current() const { return current_; }
+    void Reset();
+
+private:
+    const std::atomic<bool>* cancel_;
+    StretchSizes current_;
+    int midHint_ = 0;  // the last size in between seen, tried first
+    int misses_ = 0;
+};
+
+// One axis of a resize as a table: each output pixel is a weighted sum of
+// taps input pixels in a row, starting at first.
+struct ResizeTable {
+    int in = 0, out = 0, taps = 0;
+    std::vector<int> first;
+    std::vector<float> weights;
+};
+constexpr int kRecoverTaps = 13;
+constexpr int kEnlargeTaps = 4;
+// The drawn picture from the captured one, and the captured one back from it.
+ResizeTable RecoverTable(int drawn, int mid, int full);
+ResizeTable EnlargeTable(int drawn, int mid, int full);
 
 }  // namespace lumo

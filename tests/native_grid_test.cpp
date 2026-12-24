@@ -281,6 +281,72 @@ void TestHud() {
     CHECK(hud / hudCount > 10.0 * (world / worldCount));
 }
 
+StretchLines Lines(const GrayImage& captured) {
+    std::vector<uint8_t> bytes(captured.values.size());
+    for (size_t i = 0; i < bytes.size(); ++i) bytes[i] = static_cast<uint8_t>(captured.values[i]);
+    StretchLines lines;
+    SampleStretchLines(bytes.data(), kWidth, kWidth, kHeight, 1, lines);
+    return lines;
+}
+
+// What Unstretch sees while a game changes its size during play.
+void TestLive() {
+    auto game = [](int height) {
+        return Lines(Capture(ConsoleTwice(Draw(height * kWidth / kHeight, height), 864, 972, true)));
+    };
+    const StretchLines at684 = game(684), at720 = game(720);
+    StretchLines dark = at684;
+    std::fill(dark.rows.begin(), dark.rows.end(), static_cast<uint8_t>(16));
+    std::fill(dark.columns.begin(), dark.columns.end(), static_cast<uint8_t>(16));
+    const StretchLines native = Lines(Capture(Draw(kWidth, kHeight, 3)));
+
+    LiveStretchFinder finder;
+    CHECK(!finder.Update(at684).Known());  // once could be chance
+    CHECK((finder.Update(at684) == StretchSizes{608, 684, 864, 972}));
+    CHECK((finder.Update(at684) == StretchSizes{608, 684, 864, 972}));
+    CHECK((finder.Update(at720) == StretchSizes{640, 720, 864, 972}));  // follows at once
+    CHECK((finder.Update(dark) == StretchSizes{640, 720, 864, 972}));   // a dark moment
+    CHECK((finder.Update(at684) == StretchSizes{608, 684, 864, 972}));
+
+    LiveStretchFinder other;
+    for (int i = 0; i < 3; ++i) CHECK(!other.Update(native).Known());
+}
+
+// The tables the graphics card uses must do the same as the full solve.
+void TestTables() {
+    for (const auto& t : {RecoverTable(684, 972, 1080), EnlargeTable(684, 972, 1080)}) {
+        CHECK(t.first.size() == static_cast<size_t>(t.out));
+        for (int i = 0; i < t.out; ++i) {
+            CHECK(t.first[i] >= 0);
+            double sum = 0.0;
+            for (int k = 0; k < t.taps; ++k) {
+                const float w = t.weights[static_cast<size_t>(i) * t.taps + k];
+                sum += w;
+                if (w != 0.0f) CHECK(t.first[i] + k < t.in);
+            }
+            CHECK(std::fabs(sum - 1.0) < 1e-4);
+        }
+    }
+    const ResizeTable up = EnlargeTable(684, 972, 1080), back = RecoverTable(684, 972, 1080);
+    std::vector<double> drawn(684), high(1080);
+    for (int i = 0; i < 684; ++i) drawn[i] = 110 + 70 * std::sin(i * 0.9) + ((i / 9) % 2 ? 30 : 0);
+    auto apply = [](const ResizeTable& t, const std::vector<double>& in) {
+        std::vector<double> out(static_cast<size_t>(t.out));
+        for (int i = 0; i < t.out; ++i) {
+            for (int k = 0; k < t.taps; ++k) {
+                const float w = t.weights[static_cast<size_t>(i) * t.taps + k];
+                if (w != 0.0f) out[i] += w * in[t.first[i] + k];
+            }
+        }
+        return out;
+    };
+    const std::vector<double> again = apply(back, apply(up, drawn));
+    double total = 0.0;
+    for (int i = 0; i < 684; ++i) total += std::fabs(again[i] - drawn[i]);
+    std::printf("tables: a stretched line comes back within %.2f levels on average\n", total / 684);
+    CHECK(total / 684 < 4.0);
+}
+
 }  // namespace
 
 // Runs every group, or only the one named, so ctest can run them side by side.
@@ -301,6 +367,10 @@ int main(int argc, char** argv) {
     // Both stretches take away 180 lines, so their patterns line up.
     if (group("twice-720")) TestTwoStretches(720, 900, false);
     if (group("twice-hud")) TestTwoStretches(684, 972, true);
+    if (group("live")) {
+        TestTables();
+        TestLive();
+    }
     if (group("overlay")) {
         TestNoiseAndWrongFilter();
         TestHud();

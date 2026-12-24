@@ -225,6 +225,7 @@ bool Renderer::Init(HWND hwnd) {
     if (!CreateShaders() || !CreateTargets()) return false;
     frameGen_.Init(device_.Get(), context_.Get(), fullscreenVs_.Get(), linearSampler_.Get());
     restorer_.Init(device_.Get(), context_.Get(), fullscreenVs_.Get());
+    unstretcher_.Init(device_.Get(), context_.Get(), fullscreenVs_.Get(), linearSampler_.Get());
     upscalerPass_.Init(device_.Get(), context_.Get(), fullscreenVs_.Get(), linearSampler_.Get(),
                        copyPs_.Get());
     return true;
@@ -234,6 +235,8 @@ void Renderer::Shutdown() {
     ReleaseOverlay();
     frameGen_.Shutdown();
     restorer_.Shutdown();
+    stretchWatcher_.Stop();
+    unstretcher_.Shutdown();
     upscalerPass_.Shutdown();
     nv12ToRgbPs_.Reset();
     buttonSrv_.Reset();
@@ -344,6 +347,7 @@ bool Renderer::EnsureFrameTextures(const FrameFormat& format) {
     restored_.Reset();
     stretchTracker_.Reset();
     stretchPeriod_ = 0;
+    stretchWatcher_.Reset();
     for (auto& slot : staging_) slot = StagingSlot{};
     nextStaging_ = 0;
     hasFrame_ = false;
@@ -497,6 +501,18 @@ bool Renderer::UploadFrame(const CapturedFrame& frame, LumaGrid* grid) {
         }
     }
 
+    // Unstretch measures the sizes on another thread, from a few lines
+    // copied here now and then.
+    const bool unstretch = unstretch_.load() && !unstretcher_.Failed();
+    if (unstretch) {
+        stretchWatcher_.Offer(data, pitch, static_cast<int>(f.width), static_cast<int>(f.height),
+                              f.subtype == MFVideoFormat_YUY2 ? 2 : 1);
+    } else if (unstretchWasOn_) {
+        stretchWatcher_.Reset();
+        unstretchHeight_ = 0;
+    }
+    unstretchWasOn_ = unstretch;
+
     bool ok = false;
     int slot = 0;
     D3D11_MAPPED_SUBRESOURCE mapped = {};
@@ -627,6 +643,16 @@ void Renderer::ConvertToRgb() {
     context_->OMSetRenderTargets(0, nullptr, nullptr);
     rgbReady_ = true;
 
+    // A picture Unstretch has sharpened doesn't need Restore on top.
+    if (unstretch_.load() && restoredRtv_ && !unstretcher_.Failed()) {
+        const auto plan = stretchWatcher_.Plan();
+        unstretchHeight_ = plan ? plan->sizes.height : 0;
+        if (plan && unstretcher_.Run(rgbSrv_.Get(), format_.width, format_.height, plan,
+                                     restoredRtv_.Get())) {
+            context_->CopyResource(rgb_.Get(), restored_.Get());
+            return;
+        }
+    }
     if (restore_.load() && restoredRtv_ && !restorer_.Failed() &&
         restorer_.Run(rgbSrv_.Get(), format_.width, format_.height, stretchTracker_.Current(),
                       restoredRtv_.Get())) {

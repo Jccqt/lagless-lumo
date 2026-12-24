@@ -9,7 +9,9 @@ namespace lumo {
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
-constexpr double kLambda = 1e-4;  // keeps the solve steady where two pixels are hard to tell apart
+// Keeps the solve steady where two pixels are hard to tell apart.
+constexpr double kLambda = LineStretch::kExactLambda;
+constexpr double kLiveLambda = 1e-2;  // for the live picture: less grain, almost as sharp
 constexpr double kGamma = 2.2;
 
 constexpr int kLines = 48;            // lines measured along each axis
@@ -43,6 +45,11 @@ constexpr double kPairShare = 0.25;
 constexpr double kPairScoreToTrust = 2.0;
 constexpr double kPairErrorToTrust = 0.7;
 constexpr int kSteps[] = {5, 9, 14, 20, 27};  // how far away the compared sizes are
+
+// Live: a size already in use needs less proof to stay than a new one needs
+// to be found. After this many frames in a row that fit nothing, let go.
+constexpr double kKeepDip = 1.2;
+constexpr int kMissesToForget = 30;
 
 double Cubic(double x, double b, double c) {
     x = std::fabs(x);
@@ -95,14 +102,15 @@ public:
             const int at = static_cast<int>((i + 0.5) * across / count);
             std::vector<double> line(static_cast<size_t>(length_));
             for (int p = 0; p < length_; ++p) line[p] = down ? image.At(at, p) : image.At(p, at);
-            for (int start = kTile; start + 2 * kTile <= length_; start += kTile) {
-                double detail = 0.0;
-                for (int p = start; p < start + kTile; ++p) {
-                    detail += std::fabs(line[p - 1] - 2.0 * line[p] + line[p + 1]);
-                }
-                if (detail / kTile >= kTileDetail) tiles_.push_back({i, start});
-            }
-            lines_.push_back(std::move(line));
+            AddLine(std::move(line));
+        }
+    }
+
+    // Lines already picked out of a picture, one after the other.
+    AxisProbe(const std::vector<uint8_t>& lines, int count, int length) : length_(length) {
+        for (int i = 0; i < count; ++i) {
+            const auto start = lines.begin() + static_cast<std::ptrdiff_t>(i) * length;
+            AddLine(std::vector<double>(start, start + length));
         }
     }
 
@@ -205,6 +213,17 @@ private:
     struct Tile {
         int line, start;
     };
+    void AddLine(std::vector<double> line) {
+        for (int start = kTile; start + 2 * kTile <= length_; start += kTile) {
+            double detail = 0.0;
+            for (int p = start; p < start + kTile; ++p) {
+                detail += std::fabs(line[p - 1] - 2.0 * line[p] + line[p + 1]);
+            }
+            if (detail / kTile >= kTileDetail) tiles_.push_back({static_cast<int>(lines_.size()), start});
+        }
+        lines_.push_back(std::move(line));
+    }
+
     int length_;
     std::vector<std::vector<double>> lines_;
     std::vector<Tile> tiles_;  // in line order
@@ -232,17 +251,19 @@ public:
         }
     };
 
-    PairSearch(const AxisProbe& across, const AxisProbe& down) : across_(across), down_(down) {}
+    PairSearch(const AxisProbe& across, const AxisProbe& down,
+               const std::atomic<bool>* cancel = nullptr)
+        : across_(across), down_(down), cancel_(cancel) {}
 
     // A wrong size in between can fit part of a picture nearly as well as the
     // right one, because the patterns of the two stretches repeat. The right
     // one explains more of the picture, so that decides.
     Pair Best() const {
         const int high = down_.Length();
-        const double shape = static_cast<double>(across_.Length()) / high;
         std::vector<double> errors;
         const int from = high / 2;
         for (int size = from; size <= high * 985 / 1000; ++size) {
+            if (Cancelled()) return {};
             errors.push_back(down_.Error(size, StretchFilter::Bilinear, false));
         }
         const std::vector<double> dips = Dips(errors);
@@ -250,18 +271,38 @@ public:
         for (int mid : Tops(dips, from, kOuterTries)) {
             if (mid < high * 6 / 10 || mid > high * 96 / 100) continue;
             if (dips[mid - from] < kOuterAloneDip) continue;
-            const int midWidth = static_cast<int>(std::lround(mid * shape));
-            const std::vector<size_t> piecesDown = Explained(down_, mid);
-            const std::vector<size_t> piecesAcross = Explained(across_, midWidth);
-            if (piecesDown.size() < kMinExplained || piecesAcross.size() < kMinExplained) continue;
-            for (Pair& pair : Inner(mid, midWidth, shape, piecesAcross, piecesDown)) {
-                if (pair.Score() * pair.share <= best.Score() * best.share) continue;
-                pair.piecesAcross = piecesAcross;
-                pair.piecesDown = piecesDown;
-                best = std::move(pair);
-            }
+            Pair pair = BestFor(mid);
+            if (pair.Score() * pair.share > best.Score() * best.share) best = std::move(pair);
         }
         return best;
+    }
+
+    // The same with the size in between already known, which is much quicker.
+    Pair BestFor(int mid) const {
+        const double shape = static_cast<double>(across_.Length()) / down_.Length();
+        const int midWidth = static_cast<int>(std::lround(mid * shape));
+        const std::vector<size_t> piecesDown = Explained(down_, mid);
+        const std::vector<size_t> piecesAcross = Explained(across_, midWidth);
+        Pair best;
+        if (piecesDown.size() < kMinExplained || piecesAcross.size() < kMinExplained) return best;
+        for (Pair& pair : Inner(mid, midWidth, shape, piecesAcross, piecesDown)) {
+            if (pair.Score() * pair.share <= best.Score() * best.share) continue;
+            pair.piecesAcross = piecesAcross;
+            pair.piecesDown = piecesDown;
+            best = std::move(pair);
+        }
+        return best;
+    }
+
+    // Whether sizes found in an earlier frame still fit. Quicker again.
+    bool StillFits(const StretchSizes& s) const {
+        const std::vector<size_t> piecesDown = Explained(down_, s.midHeight);
+        if (piecesDown.size() < kMinExplained) return false;
+        const double error = Error(down_, s.midHeight, s.height, piecesDown);
+        for (int next : {s.height - 1, s.height + 1}) {
+            if (Error(down_, s.midHeight, next, piecesDown) < error) return false;
+        }
+        return InnerDip(down_, s.midHeight, s.height, error, 1.0, piecesDown) >= kKeepDip;
     }
 
     static double Error(const AxisProbe& axis, int mid, int low, const std::vector<size_t>& pieces,
@@ -336,6 +377,7 @@ private:
         const int from = mid / 2;
         std::vector<double> errors;
         for (int low = from; low <= mid * 975 / 1000; ++low) {
+            if (Cancelled()) return {};
             errors.push_back(Error(down_, mid, low, piecesDown));
         }
         const std::vector<double> dips = Dips(errors);
@@ -391,8 +433,11 @@ private:
         return BothSides(error, smaller, larger);
     }
 
+    bool Cancelled() const { return cancel_ && cancel_->load(std::memory_order_relaxed); }
+
     const AxisProbe& across_;
     const AxisProbe& down_;
+    const std::atomic<bool>* cancel_;
 };
 
 // The stretch along one axis, whether the model has one or two.
@@ -464,10 +509,10 @@ LineStretch::LineStretch(int low, int high, StretchFilter filter)
         }
         for (int k = 0; k < taps_; ++k) w[k] /= total;
     }
-    Factor();
+    Factor(kLambda);
 }
 
-LineStretch::LineStretch(const LineStretch& inner, const LineStretch& outer)
+LineStretch::LineStretch(const LineStretch& inner, const LineStretch& outer, double lambda)
     : low_(inner.low_), high_(outer.high_), taps_(1), first_(outer.high_) {
     // The drawn pixels a captured pixel reads, by way of the size in between.
     for (int i = 0; i < high_; ++i) {
@@ -488,10 +533,10 @@ LineStretch::LineStretch(const LineStretch& inner, const LineStretch& outer)
             }
         }
     }
-    Factor();
+    Factor(lambda);
 }
 
-void LineStretch::Factor() {
+void LineStretch::Factor(double lambda) {
     // factor_[r * taps_ + d] starts as U'U + lambda I at row r, column r - d
     // and becomes L there (D at d = 0).
     auto at = [this](int r, int d) -> double& {
@@ -504,7 +549,7 @@ void LineStretch::Factor() {
         }
     }
     for (int r = 0; r < low_; ++r) {
-        at(r, 0) += kLambda;
+        at(r, 0) += lambda;
         for (int d = std::min(taps_ - 1, r); d >= 0; --d) {
             const int c = r - d;
             double v = at(r, d);
@@ -649,6 +694,132 @@ GridReport FindNativeGrid(const GrayImage& captured) {
     if (one.verdict == GridVerdict::Recoverable) return one;
     const PairSearch::Pair pair = PairSearch(across, down).Best();
     return pair.Found() ? DescribePair(across, down, pair) : one;
+}
+
+void SampleStretchLines(const uint8_t* plane, std::ptrdiff_t pitch, int width, int height, int step,
+                        StretchLines& out) {
+    out.width = width;
+    out.height = height;
+    out.rowCount = std::min(kLines, height);
+    out.columnCount = std::min(kLines, width);
+    out.rows.resize(static_cast<size_t>(out.rowCount) * width);
+    out.columns.resize(static_cast<size_t>(out.columnCount) * height);
+    for (int i = 0; i < out.rowCount; ++i) {
+        const int y = static_cast<int>((i + 0.5) * height / out.rowCount);
+        const uint8_t* from = plane + static_cast<std::ptrdiff_t>(y) * pitch;
+        uint8_t* to = &out.rows[static_cast<size_t>(i) * width];
+        for (int x = 0; x < width; ++x) to[x] = from[static_cast<std::ptrdiff_t>(x) * step];
+    }
+    int at[kLines];
+    for (int i = 0; i < out.columnCount; ++i) {
+        at[i] = static_cast<int>((i + 0.5) * width / out.columnCount) * step;
+    }
+    // Row by row, the order the picture lies in memory.
+    for (int y = 0; y < height; ++y) {
+        const uint8_t* from = plane + static_cast<std::ptrdiff_t>(y) * pitch;
+        for (int i = 0; i < out.columnCount; ++i) {
+            out.columns[static_cast<size_t>(i) * height + y] = from[at[i]];
+        }
+    }
+}
+
+const StretchSizes& LiveStretchFinder::Update(const StretchLines& lines) {
+    if (lines.width < 128 || lines.height < 128) return current_;
+    const AxisProbe across(lines.rows, lines.rowCount, lines.width);
+    const AxisProbe down(lines.columns, lines.columnCount, lines.height);
+    // A dark or empty moment says nothing either way: keep what is known.
+    if (across.TooFlat() || down.TooFlat()) return current_;
+    const PairSearch search(across, down, cancel_);
+    auto sizes = [](const PairSearch::Pair& p) {
+        return StretchSizes{p.width, p.height, p.midWidth, p.midHeight};
+    };
+    if (current_.Known()) {
+        if (search.StillFits(current_)) {
+            misses_ = 0;
+            return current_;
+        }
+        const PairSearch::Pair pair = search.BestFor(current_.midHeight);
+        if (pair.Found()) {
+            current_ = sizes(pair);
+            misses_ = 0;
+        } else if (++misses_ >= kMissesToForget) {
+            current_ = {};
+        }
+        return current_;
+    }
+    // A size in between counts once it holds in a second frame. It is kept
+    // after letting go, so coming back from a menu is quick.
+    if (midHint_ > 0) {
+        const PairSearch::Pair pair = search.BestFor(midHint_);
+        if (pair.Found()) {
+            current_ = sizes(pair);
+            misses_ = 0;
+            return current_;
+        }
+    }
+    const PairSearch::Pair pair = search.Best();
+    if (pair.Found()) midHint_ = pair.midHeight;
+    return current_;
+}
+
+void LiveStretchFinder::Reset() {
+    current_ = {};
+    midHint_ = 0;
+    misses_ = 0;
+}
+
+ResizeTable RecoverTable(int drawn, int mid, int full) {
+    const LineStretch stretch(LineStretch(drawn, mid, StretchFilter::Bilinear),
+                              LineStretch(mid, full, StretchFilter::Bilinear), kLiveLambda);
+    ResizeTable t;
+    t.in = full;
+    t.out = drawn;
+    t.taps = kRecoverTaps;
+    t.first.resize(static_cast<size_t>(drawn));
+    t.weights.assign(static_cast<size_t>(drawn) * kRecoverTaps, 0.0f);
+    for (int i = 0; i < drawn; ++i) {
+        const int centre = static_cast<int>((i + 0.5) * full / drawn);
+        t.first[i] = std::clamp(centre - kRecoverTaps / 2, 0, full - kRecoverTaps);
+    }
+    // Solving for a line with a single bright pixel gives that pixel's weight
+    // in every drawn one. Weights further out are tiny and left off.
+    std::vector<double> one(static_cast<size_t>(full), 0.0), column(static_cast<size_t>(drawn));
+    std::vector<double> total(static_cast<size_t>(drawn), 0.0);
+    std::vector<double> weights(t.weights.size(), 0.0);
+    for (int p = 0; p < full; ++p) {
+        one[p] = 1.0;
+        stretch.Recover(one.data(), column.data());
+        one[p] = 0.0;
+        const int near = static_cast<int>((p + 0.5) * drawn / full);
+        for (int i = std::max(0, near - kRecoverTaps); i <= std::min(drawn - 1, near + kRecoverTaps); ++i) {
+            const int k = p - t.first[i];
+            if (k < 0 || k >= kRecoverTaps) continue;
+            weights[static_cast<size_t>(i) * kRecoverTaps + k] = column[i];
+            total[i] += column[i];
+        }
+    }
+    for (size_t i = 0; i < weights.size(); ++i) {
+        t.weights[i] = static_cast<float>(weights[i] / total[i / kRecoverTaps]);
+    }
+    return t;
+}
+
+ResizeTable EnlargeTable(int drawn, int mid, int full) {
+    const LineStretch stretch(LineStretch(drawn, mid, StretchFilter::Bilinear),
+                              LineStretch(mid, full, StretchFilter::Bilinear));
+    ResizeTable t;
+    t.in = drawn;
+    t.out = full;
+    t.taps = kEnlargeTaps;
+    t.first.resize(static_cast<size_t>(full));
+    t.weights.assign(static_cast<size_t>(full) * kEnlargeTaps, 0.0f);
+    for (int i = 0; i < full; ++i) {
+        t.first[i] = stretch.First(i);
+        for (int k = 0; k < std::min(stretch.Taps(), kEnlargeTaps); ++k) {
+            t.weights[static_cast<size_t>(i) * kEnlargeTaps + k] = static_cast<float>(stretch.Weight(i, k));
+        }
+    }
+    return t;
 }
 
 }  // namespace lumo

@@ -28,6 +28,7 @@ set(LUMO_EMBEDDED_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/fsr1.hlsl
     ${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/motion.hlsl
     ${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/restore.hlsl
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/unstretch.hlsl
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fsr1/ffx_a.h
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fsr1/ffx_fsr1.h
 )
@@ -104,6 +105,8 @@ add_executable(LaglessLumo WIN32
     src/hotkeys.h
     src/log.cpp
     src/log.h
+    src/native_grid.cpp
+    src/native_grid.h
     src/options.cpp
     src/options.h
     src/overlay.cpp
@@ -125,6 +128,8 @@ add_executable(LaglessLumo WIN32
     src/shader_compile.cpp
     src/shader_compile.h
     src/restorer.cpp
+    src/unstretch.cpp
+    src/unstretch.h
     src/upscaler.cpp
     src/upscaler.h
     src/video_capture.cpp
@@ -173,7 +178,7 @@ enable_testing()
 add_test(NAME SmoothModeLogic COMMAND LaglessLumoTests)
 
 # The stretch analyzer (tools/analyze): an offline tool that checks
-# screenshots. The viewer doesn't use it.
+# screenshots.
 add_executable(LumoAnalyze
     tools/analyze/main.cpp
     src/frame_gen_logic.cpp
@@ -201,6 +206,6 @@ else()
     target_link_options(NativeGridTests PRIVATE -static)
 endif()
 # In groups, so ctest --parallel can run them side by side.
-foreach(group bilinear filters native overlay twice-584 twice-684 twice-720 twice-778 twice-hud)
+foreach(group bilinear filters native overlay twice-584 twice-684 twice-720 twice-778 twice-hud live)
     add_test(NAME NativeGrid.${group} COMMAND NativeGridTests ${group})
 endforeach()

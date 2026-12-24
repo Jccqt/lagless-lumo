@@ -19,6 +19,7 @@
 #include "options.h"
 #include "overlay.h"
 #include "restorer.h"
+#include "unstretch.h"
 #include "upscaler.h"
 #include "video_capture.h"
 
@@ -66,6 +67,13 @@ public:
     // The game's stretch as last settled (period 3 = 720p shown at 1080p, 0 =
     // none found). Any thread.
     int StretchPeriod() const { return stretchPeriod_.load(); }
+    // Unstretch: undoes both stretches of games that stretch twice.
+    void SetUnstretch(bool on) { unstretch_ = on; }
+    bool UnstretchOn() const { return unstretch_.load(); }
+    // GPU time of a recent run in ms, or negative if unknown. Render thread.
+    double UnstretchGpuMs() { return unstretcher_.RecentGpuMs(); }
+    // The height the game draws at, or 0 while Unstretch has found none. Any thread.
+    int UnstretchHeight() const { return unstretchHeight_.load(); }
     void SetUpscaler(UpscalerKind kind) { upscaler_ = static_cast<int>(kind); }
     UpscalerKind GetUpscaler() const { return static_cast<UpscalerKind>(upscaler_.load()); }
 
@@ -110,7 +118,8 @@ private:
     // A feature whose shaders could not start falls back to the plain path.
     bool NeedsRgb() const {
         return (smooth_.load() && !frameGen_.Failed()) || UpscalerActive() ||
-               (restore_.load() && !restorer_.Failed());
+               (restore_.load() && !restorer_.Failed()) ||
+               (unstretch_.load() && !unstretcher_.Failed());
     }
     // FSR 1 only runs when the window shows the video bigger than it is.
     // At the same size or smaller there is nothing to enlarge, and
@@ -182,7 +191,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Texture2D> rgb_;
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView> rgbRtv_;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> rgbSrv_;
-    // Restore writes here, then the result is copied back into rgb_.
+    // Restore and Unstretch write here, then the result is copied back into rgb_.
     Microsoft::WRL::ComPtr<ID3D11Texture2D> restored_;
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView> restoredRtv_;
     bool hasFrame_ = false;
@@ -197,6 +206,11 @@ private:
     StretchTracker stretchTracker_;  // render thread only
     unsigned uploads_ = 0;           // for measuring the stretch now and then
     Restorer restorer_;
+    std::atomic<bool> unstretch_{false};
+    std::atomic<int> unstretchHeight_{0};
+    bool unstretchWasOn_ = false;  // render thread only
+    StretchWatcher stretchWatcher_;
+    Unstretcher unstretcher_;
     bool upscalerWasActive_ = false;  // for the log, render thread only
     FrameGenerator frameGen_;
     Upscaler upscalerPass_;

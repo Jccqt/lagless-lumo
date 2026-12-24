@@ -5,6 +5,7 @@
 
 namespace lumo {
 
-int RunSelfTest();
+// onGpu: use the PC's graphics card instead, which also gives real timing.
+int RunSelfTest(bool onGpu = false);
 
 }  // namespace lumo

@@ -19,6 +19,7 @@
 #include "renderer.h"
 #include "restorer.h"
 #include "shader_compile.h"
+#include "unstretch.h"
 #include "upscaler.h"
 
 using Microsoft::WRL::ComPtr;
@@ -531,6 +532,105 @@ void TestRestore(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Verte
     restorer.Shutdown();
 }
 
+// Unstretch on a scene drawn at 1216x684, stretched to 1728x972, then to
+// 1920x1080, with a HUD drawn at full size: the picture must get closer to
+// the scene drawn at 1080p, and the HUD must stay as it was.
+void TestUnstretch(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11VertexShader* vs,
+                   ID3D11SamplerState* sampler, bool timing) {
+    const int w = 1920, h = 1080;
+    const StretchSizes sizes{1216, 684, 1728, 972};
+    // Slanted bars and thin lines, averaged over each pixel.
+    auto scene = [](double u, double v) {
+        double value = 105.0 + 45.0 * std::sin(5.0 * u + 3.0 * v);
+        const double a = u * 31.0 + v * 9.0, b = u * 13.0 - v * 37.0;
+        if (a - std::floor(a) < 0.3) value += 60.0;
+        if (b - std::floor(b) < 0.12) value -= 55.0;
+        return value;
+    };
+    auto drawAt = [&](int dw, int dh) {
+        std::vector<uint8_t> out(static_cast<size_t>(dw) * dh * 4, 255);
+        for (int y = 0; y < dh; ++y) {
+            for (int x = 0; x < dw; ++x) {
+                double sum = 0.0;
+                for (int s = 0; s < 9; ++s) {
+                    sum += scene((x + (s % 3 + 0.5) / 3.0) / dw, (y + (s / 3 + 0.5) / 3.0) / dh);
+                }
+                uint8_t* p = &out[(static_cast<size_t>(y) * dw + x) * 4];
+                p[0] = p[1] = p[2] = static_cast<uint8_t>(sum / 9.0 + 0.5);
+            }
+        }
+        return out;
+    };
+    auto captured = StretchRgba(StretchRgba(drawAt(sizes.width, sizes.height), sizes.width, sizes.height,
+                                            sizes.midWidth, sizes.midHeight),
+                                sizes.midWidth, sizes.midHeight, w, h);
+    const auto ideal = drawAt(w, h);
+    auto inHud = [](int x, int y) { return x >= 200 && x < 700 && y >= 800 && y < 1000; };
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            if (!inHud(x, y)) continue;
+            uint8_t* p = &captured[(static_cast<size_t>(y) * w + x) * 4];
+            p[0] = p[1] = p[2] = (x * 7 + y * 3) % 11 < 4 ? 235 : 30;
+        }
+    }
+
+    ComPtr<ID3D11Texture2D> inTex, outTex;
+    ComPtr<ID3D11ShaderResourceView> inSrv, outSrv;
+    ComPtr<ID3D11RenderTargetView> outRtv;
+    if (!MakeRgb(device, captured, w, h, inTex, inSrv) || !MakeRgb(device, {}, w, h, outTex, outSrv) ||
+        FAILED(device->CreateRenderTargetView(outTex.Get(), nullptr, &outRtv))) {
+        Expect(false, L"Unstretch: make test pictures");
+        return;
+    }
+    Unstretcher unstretcher;
+    unstretcher.Init(device, context, vs, sampler);
+    const auto plan = MakeUnstretchPlan(sizes, w, h);
+    const bool ran = unstretcher.Run(inSrv.Get(), w, h, plan, outRtv.Get());
+    Expect(ran && !unstretcher.Failed(), L"Unstretch: shaders compile and the picture is sharpened");
+    const auto got = ran ? ReadBack(device, context, outTex.Get(), w, h) : std::vector<uint8_t>();
+    if (got.empty()) {
+        Expect(false, L"Unstretch: read the picture back");
+        return;
+    }
+    double before = 0.0, after = 0.0, hud = 0.0, world = 0.0, hudCount = 0.0;
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const size_t i = (static_cast<size_t>(y) * w + x) * 4;
+            if (inHud(x, y)) {
+                hud += std::abs(static_cast<int>(got[i]) - captured[i]);
+                hudCount += 1.0;
+                continue;
+            }
+            const double was = static_cast<double>(captured[i]) - ideal[i];
+            const double now = static_cast<double>(got[i]) - ideal[i];
+            before += was * was;
+            after += now * now;
+            world += 1.0;
+        }
+    }
+    const double gain = 10.0 * std::log10(before / std::max(after, 1e-9));
+    Note(L"Unstretch: %.2f dB closer to the scene drawn at 1080p; the HUD changed by %.3f levels on "
+         L"average.", gain, hud / hudCount);
+    Expect(gain > 1.0, L"Unstretch: closer to the scene drawn at 1080p");
+    Expect(hud / hudCount < 0.5, L"Unstretch: a HUD drawn at full size stays as it was");
+    if (timing) {
+        std::vector<double> times;
+        for (int i = 0; i < 120; ++i) {
+            unstretcher.Run(inSrv.Get(), w, h, plan, outRtv.Get());
+            context->Flush();
+            Sleep(4);
+            const double ms = unstretcher.RecentGpuMs();
+            if (ms >= 0.0 && i >= 20) times.push_back(ms);
+        }
+        std::sort(times.begin(), times.end());
+        if (!times.empty()) {
+            Note(L"Unstretch: at 1920x1080 the graphics card takes %.2f ms a frame (middle value), "
+                 L"%.2f ms at most.", times[times.size() / 2], times.back());
+        }
+    }
+    unstretcher.Shutdown();
+}
+
 void TestFsr1(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11VertexShader* vs,
               ID3D11SamplerState* sampler) {
     ComPtr<ID3DBlob> copyCode = CompileEmbedded("frame_gen.hlsl", "CopyPS", "ps_5_0");
@@ -584,14 +684,15 @@ void TestFsr1(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11VertexSh
 
 }  // namespace
 
-int RunSelfTest() {
+int RunSelfTest(bool onGpu) {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &level, 1,
+    HRESULT hr = D3D11CreateDevice(nullptr, onGpu ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP,
+                                   nullptr, 0, &level, 1,
                                    D3D11_SDK_VERSION, &device, nullptr, &context);
     if (FAILED(hr)) {
-        ConsolePrint(L"Self-test: could not start the software GPU: " + HrToString(hr) + L"\n");
+        ConsolePrint(L"Self-test: could not start the graphics device: " + HrToString(hr) + L"\n");
         return 1;
     }
 
@@ -628,6 +729,7 @@ int RunSelfTest() {
         }
     }
     TestRestore(device.Get(), context.Get(), vs.Get());
+    TestUnstretch(device.Get(), context.Get(), vs.Get(), sampler.Get(), onGpu);
     TestFsr1(device.Get(), context.Get(), vs.Get(), sampler.Get());
     if (kCompiledShaderCount > 0) {  // 0 when the build could not compile them
         Expect(ShadersCompiledFromSource() == 0,

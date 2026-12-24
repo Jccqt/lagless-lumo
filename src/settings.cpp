@@ -60,6 +60,7 @@ void LoadSettings(Options& o) {
     o.smoothPrecise = ReadString(L"SmoothMotion", L"precise") != L"blocks";
     o.smoothEven = ReadString(L"SmoothTiming", L"steady") == L"even";
     o.restore = ReadBool(L"Restore", o.restore);
+    o.unstretch = ReadBool(L"Unstretch", o.unstretch);
     o.muted = ReadBool(L"Muted", o.muted);
     o.preset = ReadString(L"Preset", L"");
     o.saveFolder = ReadString(L"SaveFolder", L"");
@@ -129,6 +130,7 @@ void SaveSettings(const Options& o) {
     ok = write(L"SmoothMotion", o.smoothPrecise ? L"precise" : L"blocks") && ok;
     ok = write(L"SmoothTiming", o.smoothEven ? L"even" : L"steady") && ok;
     ok = write(L"Restore", flag(o.restore)) && ok;
+    ok = write(L"Unstretch", flag(o.unstretch)) && ok;
     ok = write(L"Preset", o.preset) && ok;
     ok = write(L"SaveFolder", o.saveFolder) && ok;
     ok = write(L"RecordWhenMinimized", flag(o.recordWhenMinimized)) && ok;

@@ -190,6 +190,7 @@ private:
     std::atomic<bool> smoothEven_{false};  // Smooth mode: even timing (see EvenPacer)
     std::atomic<double> smoothGpuMs_{-1.0};  // GPU time of a recent in-between frame
     std::atomic<double> restoreGpuMs_{-1.0};  // GPU time of a recent Restore pass
+    std::atomic<double> unstretchGpuMs_{-1.0};  // the same for Unstretch
 
     // Delay stats, filled by the render thread.
     LARGE_INTEGER qpcFrequency_ = {};
