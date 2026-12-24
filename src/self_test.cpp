@@ -617,17 +617,18 @@ void TestUnstretch(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Ver
     Expect(hud / hudCount < 0.5, L"Unstretch: a HUD drawn at full size stays as it was");
     if (timing) {
         std::vector<double> times;
-        for (int i = 0; i < 120; ++i) {
+        for (int i = 0; i < 400; ++i) {
             unstretcher.Run(inSrv.Get(), w, h, plan, outRtv.Get());
             context->Flush();
-            Sleep(4);
+            Sleep(2);
             const double ms = unstretcher.RecentGpuMs();
             if (ms >= 0.0 && i >= 20) times.push_back(ms);
         }
         std::sort(times.begin(), times.end());
         if (!times.empty()) {
-            Note(L"Unstretch: at 1920x1080 the graphics card takes %.2f ms a frame (middle value), "
-                 L"%.2f ms at most.", times[times.size() / 2], times.back());
+            // Anything else using the card adds to these, except to the fastest.
+            Note(L"Unstretch: at 1920x1080 the graphics card takes %.2f ms a frame at best, %.2f ms in "
+                 L"the middle, %.2f ms at most.", times.front(), times[times.size() / 2], times.back());
         }
     }
     unstretcher.Shutdown();
