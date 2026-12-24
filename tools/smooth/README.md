@@ -14,7 +14,7 @@ what the real pictures hold, and before training it does exactly what the rules 
 - `check.py` tests all of it on pictures with known answers. GitHub runs it on every push that changes this folder.
 
 **To train:** open the [notebook on Google Colab](https://colab.research.google.com/github/Jccqt/lagless-lumo/blob/feat/smooth-model/tools/smooth/colab.ipynb),
-check that it says T4, and choose **Runtime > Run all**.
+pick the A100 GPU (or L4, or T4) under **Runtime > Change runtime type**, and choose **Runtime > Run all**.
 
 ## Where the pictures come from
 
