@@ -4,7 +4,7 @@
 PC display. The PC does all extra work. Keep the original low-delay viewer available with one
 switch. Cap enhancement at **1920 × 1080 and 60 frames per second**.
 
-**Status.** Updated December 23, 2026. Real captures from two games have been measured, and the first
+**Status.** Updated December 24, 2026. Real captures from two games have been measured, and the first
 new feature has run on real hardware. [The plan in short](#the-plan-in-short) shows where things
 stand. [Labs](SETTINGS.md#labs) describes the features available today.
 
@@ -21,7 +21,7 @@ This table is the same plan in the order the work is being done.
 | ---: | --- | --- | --- |
 | 1 | Smooth mode keeps working when a game's frame rate is uneven | [2](#phase-2--adaptive-frame-pacing-and-cadence-detection) | Built, being tested: [pull request 12](https://github.com/Jccqt/lagless-lumo/pull/12) |
 | 2 | Smooth mode starts without freezing the picture | None, a bug fix | Built, being tested: [pull request 13](https://github.com/Jccqt/lagless-lumo/pull/13) |
-| 3 | Final Fantasy Resonance and similar games look sharper | [1](#phase-1--diagnostics-replay-and-stretch-analysis), [3](#phase-3--exact-recovery-and-1080p-reconstruction) | Next. The analyzer in [pull request 11](https://github.com/Jccqt/lagless-lumo/pull/11) needs two-stretch support first |
+| 3 | Final Fantasy Resonance and similar games look sharper | [1](#phase-1--diagnostics-replay-and-stretch-analysis), [3](#phase-3--exact-recovery-and-1080p-reconstruction) | In progress. The analyzer now [finds both stretches](#first-real-captures-final-fantasy-resonance). Next: undo them live as a Labs option |
 | 4 | Fewer ghosts and glitches in added pictures | [4](#phase-4--improved-optical-flow-and-hardware-acceleration), [5](#phase-5--occlusion-aware-frame-generation) | Planned |
 | 5 | Digimon Story Time Stranger and similar games look sharper | [6](#phase-6--specialized-lightweight-ai-models) | Planned |
 | Maybe | Real detail gathered from several pictures in a row | [7](#phase-7--temporal-super-resolution) | Only if step 4 tracks motion accurately enough |
@@ -319,10 +319,24 @@ $$
 y = U_{972 \to 1080}\, U_{h \to 972}\, x + n
 $$
 
-The analyzer in pull request 11 assumes one stretch. It reported no plain stretch in nine pictures
-and an inexact size in three, so its verdict is wrong for this game. A repeating pattern alone is
+The analyzer first assumed one stretch. It reported no plain stretch in nine pictures
+and an inexact size in three, so its verdict was wrong for this game. A repeating pattern alone is
 also ambiguous here. The 972-line step repeats every strong height 108 lines away, so 684 also
 appears as 792. Fitting both stretches picks the right one.
+
+**The analyzer now looks for two.** Measured on the same pictures with the GitHub build of
+`LumoAnalyze.exe` on December 24, 2026:
+
+| Check | Result |
+| --- | --- |
+| Ten pictures with two stretches | All ten give 1728 × 972 and the same inner size as the table above |
+| Question screen and white battle flash | No two-stretch result. The one-stretch search still reports a size near full height, which means nothing |
+| Digimon Story Time Stranger, 14 pictures, plus its title screen and the Switch home menu | No two-stretch result in any |
+| Verdict | "Size found, model not exact". The leftover is 0.76–0.89 levels down and 0.97–1.52 across, against about 0.45 on synthetic pictures |
+
+The limits were set on these same 28 pictures, so this is not an independent test. A native 1080p game
+is still needed. Twelve made-up full-size scenes gave false alarms until the last stretch also had to
+stand out by itself. Four of them are now in the build's checks.
 
 #### First real captures: Digimon Story Time Stranger
 
@@ -604,7 +618,9 @@ on Phase 0. Start in [stretch detection](src/frame_gen_logic.cpp), [capture](src
   menus at 1080p](#first-real-captures-final-fantasy-resonance). Digimon Story Time Stranger:
   [fixed 720p, not a plain filter](#first-real-captures-digimon-story-time-stranger). A native 1080p game is still open.
 - [ ] Teach the analyzer to find two stretches in a row and to ignore areas drawn at 1080p.
-  Check it against the Final Fantasy Resonance sizes and a native 1080p game.
+  Check it against the Final Fantasy Resonance sizes and a native 1080p game. The search is built and
+  [matches the Final Fantasy Resonance sizes](#first-real-captures-final-fantasy-resonance). The native
+  1080p game is still open.
 - [ ] Add timestamped replay and diagnostic output before and after enhancement. Retain the
   existing original recording path. Read GPU counters asynchronously.
 - [ ] Track unique frames, cadence lock, requests, whole-frame copies, local fallback area,
@@ -791,6 +807,6 @@ for reverting them. If a target changes, preserve the original and explain the e
 | Phase | Evidence or decision | Next action |
 | --- | --- | --- |
 | 0 | Source review at `02aacfc` and [synthetic timing predictions](#scheduling-experiment). The capture card and `nvofapi64.dll` are present on the reference PC. No instrumented gameplay results yet. | Collect screenshots and baseline traces for both games. Run an optical flow capability check. |
-| 1 | [Synthetic recovery results](#what-the-simulation-shows) from a one-off script that is not in the repository. The analyzer in [pull request 11](https://github.com/Jccqt/lagless-lumo/pull/11) reproduces the size search, recovery and HUD results on synthetic images. The multi-frame rows are not reproduced. [Real Final Fantasy Resonance captures](#first-real-captures-final-fantasy-resonance) show two bilinear stretches that the analyzer missed. [Digimon Story Time Stranger](#first-real-captures-digimon-story-time-stranger) is 720p but does not fit a plain filter. | Add two-stretch support and a "size known, filter not plain" verdict. Test a native 1080p game. |
+| 1 | [Synthetic recovery results](#what-the-simulation-shows) from a one-off script that is not in the repository. The analyzer in [pull request 11](https://github.com/Jccqt/lagless-lumo/pull/11) reproduces the size search, recovery and HUD results on synthetic images. The multi-frame rows are not reproduced. [Real Final Fantasy Resonance captures](#first-real-captures-final-fantasy-resonance) show two bilinear stretches, which the analyzer now finds. [Digimon Story Time Stranger](#first-real-captures-digimon-story-time-stranger) is 720p but does not fit a plain filter. | Add a "size known, filter not plain" verdict. Find what still differs in the width. Test a native 1080p game. |
 | 2 | [Real recording](#pacing-in-a-real-recording): pictures often stay for three captures, and a simulated replay gets an in-between frame for half of them. In simulation, the even timing option in [pull request 12](https://github.com/Jccqt/lagless-lumo/pull/12) raises that to 90%. A [live run](#pacing-in-a-real-recording) reached 92%, against 64% for today's timing in a similar run, with the same wait and GPU time. | Record the player's view. Confirm live that Smooth mode starts without its 13-second hold, fixed in [pull request 13](https://github.com/Jccqt/lagless-lumo/pull/13). Try filling three-capture holds as a separate option. |
 | Order | Exact recovery moved ahead of motion work and temporal super-resolution moved after the learned models. The simulation favors the first and shows the second depends on accurate motion. | One of two real games fits exact recovery. The recording shows that pacing helps whichever upscaler is used. |

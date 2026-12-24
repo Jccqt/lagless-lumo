@@ -201,6 +201,6 @@ else()
     target_link_options(NativeGridTests PRIVATE -static)
 endif()
 # In groups, so ctest --parallel can run them side by side.
-foreach(group bilinear filters native overlay)
+foreach(group bilinear filters native overlay twice-584 twice-684 twice-720 twice-778 twice-hud)
     add_test(NAME NativeGrid.${group} COMMAND NativeGridTests ${group})
 endforeach()
