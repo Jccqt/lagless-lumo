@@ -356,19 +356,33 @@ twice, with noise added. Average PSNR in dB and SSIM over seven pictures:
 A wrong size is safer than it sounds. With the limits used, being 1 to 20 lines off still gave 0.8 to 1.5 dB over
 the captured picture in the same kind of simulation, against 2.2 dB at the right size.
 
-**Measured** on December 24, 2026 with the GitHub build, on a GTX 1660 Ti and the same screenshots:
+**Compared with Restore, also simulated.** Six 1080p pictures made from Digimon screenshots, stretched twice
+from three sizes, then run through the shipped shaders on a GTX 1660 Ti. PSNR in dB and SSIM:
+
+| Drawn lines | Captured picture | Restore | Unstretch |
+| --- | ---: | ---: | ---: |
+| 584 | 28.96 / 0.9114 | 29.73 / 0.9220 | **30.56 / 0.9347** |
+| 684 | 29.86 / 0.9255 | 31.02 / 0.9385 | **32.07 / 0.9515** |
+| 778 | 30.42 / 0.9340 | 31.88 / 0.9475 | **32.82 / 0.9588** |
+
+Restore was trained for a single stretch from 720p, so this is not the job it was made for.
+
+**Measured** on December 24, 2026 with [GitHub build 51484930572](https://github.com/Jccqt/lagless-lumo/actions/runs/51484930572),
+on a GTX 1660 Ti and Ryzen 5 3600, with the same screenshots:
 
 | Check | Result |
 | --- | --- |
 | Final Fantasy Resonance | The right size in all ten pictures with two stretches. The other two are left alone |
 | Digimon, title screen and home menu | All 16 left alone |
-| First find, then a new size | 1.3–3.0 s, then 0.7–1.0 s, with four running at once on a Ryzen 5 3600 |
-| Checking that a size still fits | 19–23 ms, on the background thread |
-| Copying lines on the picture's thread | Usually 0.25–0.5 ms, up to ten times a second. 2.6 ms at worst |
-| By eye | Tree edges, railings and sprites look crisper in the crops compared. Smooth sky and sand gain slight grain |
-| Graphics card time | 1.16–1.17 ms at 1080p, the fastest of about 400 runs, three times over. A game was using the card, so the middle values (2–16 ms) mostly show waiting for it. A clean measurement is still needed |
+| Finding a new size from a wrong one | Right in all ten, in 0.22–0.29 s with four running at once. It took 0.7–1.0 s before |
+| From the first frame to a new sharpened size | 0.35–0.37 s on a made-up picture, through the real measuring thread |
+| Handing a frame to the measuring thread | 0.14 ms at most, including starting the thread. The lines are copied there, not on the picture's thread |
+| Graphics card time at 1080p | 1.15 ms in the middle and 1.36 ms at most, in three runs of about 400 with no game open |
+| Grain | Prototype on four pictures: a grain limit close to the shipped one cut the added grain in smooth areas by half or more, with the same detail at edges. In three crops the grain in sky and sand is no longer visible |
 
-Still open: real play with a changing size, a side-by-side against Restore, LPIPS, and the delay with it on and off.
+The detection limits were set on these same screenshots, so this is not an independent test.
+
+Still open: real play with a changing size, LPIPS, and the delay with it on and off.
 
 #### First real captures: Digimon Story Time Stranger
 
@@ -687,11 +701,12 @@ Work in [renderer](src/renderer.cpp), [Unstretch](src/unstretch.cpp), [Restore](
 [upscaler](src/upscaler.cpp). [Results so far](#first-real-captures-final-fantasy-resonance).
 
 - [ ] Follow the drawn size as it changes during play, and hold the last good size when unsure.
-  Built and tested on synthetic changes. Real play is still open.
-- [ ] Limit the grain that recovery adds in smooth areas.
+  Built and tested on synthetic changes and real screenshots. Real play is still open.
+- [ ] Limit the grain that recovery adds in smooth areas. Built: areas without clear detail are left almost
+  as captured. Moving pictures are still open.
 - [ ] Run the inverse filter as two short shader passes when the analyzer model fits. Keep
-  the original pixels where the HUD map says the model does not apply. Built as Unstretch.
-  Its cost on the reference GPU still needs a clean measurement.
+  the original pixels where the HUD map says the model does not apply. Built as Unstretch,
+  1.15 ms on the reference GPU.
 - [ ] Enlarge the recovered image to 1080p. Compare FSR 1, a plain filter and a small network
   that takes the clean low-resolution image. Keep the existing Restore for everything else.
 - [ ] Separate original analysis textures from enhanced outputs. Test sudden scale changes,

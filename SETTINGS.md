@@ -327,11 +327,15 @@ and enlarges it once, with the edge-aware filter from FSR 1.
 - **It needs a few seconds of play.** It measures a detailed scene twice before it starts, then
   follows the game when the size changes. The log says what it found and when it lets go.
 - **Menus and text stay as they are** when the game draws them at full size on top.
-- **Other games:** when it doesn't find two stretches, it leaves the picture alone. A game that
-  stretches once from 720p needs [Restore](#restore) instead.
-- **It can't add detail the game never drew,** and smooth areas can gain a little grain.
+- **Other games:** when it doesn't find two stretches, it leaves the picture alone and looks
+  again less and less often, up to 12 seconds apart. A game that stretches once from 720p needs
+  [Restore](#restore) instead.
+- **It can't add detail the game never drew.** Smooth areas such as sky are left almost as they are, so
+  they don't gain grain.
+- **Up to 1080p only.** Bigger captures are left alone.
 - **Effect on delay:** no frames are held back. The measuring runs on the processor in the background.
-  Copying a few lines for it usually takes under half a millisecond, up to ten times a second. The sharpening is graphics card work on each new frame, and the log shows how long that takes.
+  The sharpening is graphics card work on each new frame, about 1.2 ms on a GTX 1660 Ti. The log shows how
+  long it takes on yours.
 - **Works with:** Smooth mode and FSR 1. With Restore also on, Unstretch goes first and Restore only
   runs while Unstretch has found nothing.
 - **Settings file:** `Unstretch=1`.
