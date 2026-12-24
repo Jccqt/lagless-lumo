@@ -325,7 +325,10 @@ and enlarges it once, with the edge-aware filter from FSR 1.
 
 - **Default:** off. This is new, so compare it with the setting off.
 - **It needs a few seconds of play.** It measures a detailed scene twice before it starts, then
-  follows the game when the size changes. The log says what it found and when it lets go.
+  follows the game when the size changes. Final Fantasy Resonance can change it several times a second
+  while you move. Until Unstretch catches up, usually within a fifth of a second, the picture is a little
+  less sharp. Every 10 seconds the log says which sizes it saw and how often it was right.
+- **Screenshots and recordings don't show it.** They save the picture as it came from the console.
 - **Menus and text stay as they are** when the game draws them at full size on top.
 - **Other games:** when it doesn't find two stretches, it leaves the picture alone and looks
   again less and less often, up to 12 seconds apart. A game that stretches once from 720p needs

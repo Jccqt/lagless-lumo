@@ -19,8 +19,10 @@ using Microsoft::WRL::ComPtr;
 // How long to wait after a measurement. Looking for the first find is much
 // more work than following it. A search that finds nothing doubles the wait
 // for the next one, so other games don't keep the processor busy.
-constexpr long long kFollowMs = 50;
-constexpr long long kMovingMs = 15;  // right after a change, when the next is often near
+constexpr long long kFollowMs = 100;
+constexpr long long kMovingMs = 15;   // right after a change
+constexpr long long kRecentMs = 50;   // while the last change was this recent:
+constexpr long long kRecentFor = 2000;
 constexpr long long kSearchMs = 1000;
 constexpr long long kLongestSearchMs = 12000;
 
@@ -110,7 +112,7 @@ void StretchWatcher::Stop() {
 void StretchWatcher::Work() {
     LiveStretchFinder finder(&cancel_);
     StretchLines lines;
-    long long searchMs = kSearchMs, nextSearch = 0;
+    long long searchMs = kSearchMs, nextSearch = 0, lastChange = 0;
     std::unique_lock<std::mutex> lock(mutex_);
     for (;;) {
         wake_.wait(lock, [this] { return stop_ || busy_; });
@@ -143,7 +145,11 @@ void StretchWatcher::Work() {
         busy_ = false;
         if (restart_ || stop_) continue;  // that was for an earlier picture
         if (!finder.FoundNothing()) {
-            nextOffer_ = NowMs() + (found && before.Known() ? kMovingMs : kFollowMs);
+            // Changes come in bursts, while the player moves.
+            const bool changed = found && before.Known();
+            if (changed) lastChange = NowMs();
+            nextOffer_ = NowMs() + (changed ? kMovingMs
+                                    : NowMs() - lastChange < kRecentFor ? kRecentMs : kFollowMs);
             searchMs = kSearchMs;
             nextSearch = 0;
         } else {

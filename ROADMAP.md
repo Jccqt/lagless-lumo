@@ -382,7 +382,31 @@ on a GTX 1660 Ti and Ryzen 5 3600, with the same screenshots:
 
 The detection limits were set on these same screenshots, so this is not an independent test.
 
-Still open: real play with a changing size, LPIPS, and the delay with it on and off.
+**First live play, measured** on December 24, 2026 with the same build and PC: about 12 minutes through a
+capture card, 7 of them with Unstretch on. Then eight new screenshots from that session, which played no
+part in setting the limits.
+
+| Check | Result |
+| --- | --- |
+| New screenshots | The right 1728 × 972 step in all five Final Fantasy scenes. A menu and two Digimon scenes are left alone |
+| How often the game changes its size | Up to three times a second while moving, between 584 and 778 lines. Still for minutes at a time otherwise |
+| Following it | One step behind while moving, about 0.35 s each time |
+| Wrong find | One, probably: 1680 × 946 by way of 1794 × 1009 for 10 s, before the game itself was running. No picture of it was saved |
+| Delay on the processor | 0.32–0.47 ms on average over 10 s at a time with it on, and 0.31–0.47 ms with it off, in stretches without menus open. This leaves out the graphics card time |
+| Graphics card time | 1.08–1.19 ms a frame during play |
+| By eye, in five zoomed spots | Sprites, rock, trees and grass are crisper. Text and the minimap look the same. Sand and water gain a little fine texture |
+
+**Changed because of that play:** the finder tries sizes near the last one first and skips work it doesn't need.
+A drawn size above 90% of the size in between no longer counts. With [GitHub build
+51488274272](https://github.com/Jccqt/lagless-lumo/actions/runs/51488274272) on the same PC, a new size takes
+0.10–0.15 s instead of 0.30–0.39 s on these screenshots, all 15 sizes stay the same, and the four
+sharpened pictures compared are identical.
+
+While it is behind, **simulated** on four pictures drawn at 684 lines: a size 2 to 100 lines off gives 30.4 to
+31.1 dB. The right size gives 32.1 dB and the captured picture 29.8 dB. So the picture is less sharp for a moment,
+but still better than without Unstretch.
+
+Still open: live play with the faster version, LPIPS, and the full delay with it on and off.
 
 #### First real captures: Digimon Story Time Stranger
 
@@ -701,7 +725,8 @@ Work in [renderer](src/renderer.cpp), [Unstretch](src/unstretch.cpp), [Restore](
 [upscaler](src/upscaler.cpp). [Results so far](#first-real-captures-final-fantasy-resonance).
 
 - [ ] Follow the drawn size as it changes during play, and hold the last good size when unsure.
-  Built and tested on synthetic changes and real screenshots. Real play is still open.
+  Built. In the first live play it followed every change but ran one step behind while moving. The faster
+  version still needs live play.
 - [ ] Limit the grain that recovery adds in smooth areas. Built: areas without clear detail are left almost
   as captured. Moving pictures are still open.
 - [ ] Run the inverse filter as two short shader passes when the analyzer model fits. Keep
