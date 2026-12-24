@@ -734,6 +734,8 @@ Work in [renderer](src/renderer.cpp), [Unstretch](src/unstretch.cpp), [Restore](
   1.15 ms on the reference GPU.
 - [ ] Enlarge the recovered image to 1080p. Compare FSR 1, a plain filter and a small network
   that takes the clean low-resolution image. Keep the existing Restore for everything else.
+  The network is an experiment in [tools/detail](tools/detail/README.md) and not in the app. Each size is
+  trained on one game and tested on the other.
 - [ ] Separate original analysis textures from enhanced outputs. Test sudden scale changes,
   crisp controls and sharp text on soft backgrounds, and the resolution ceiling on resizes.
 
