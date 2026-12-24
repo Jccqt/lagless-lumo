@@ -640,6 +640,28 @@ void TestUnstretch(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Ver
     unstretcher.Shutdown();
 }
 
+// Tilted tiles of three sizes, drawn small and stretched twice: enough hard
+// edges for the sizes to be measured.
+std::vector<uint8_t> TilesStretchedTwice(const StretchSizes& s, int width, int height) {
+    std::vector<uint8_t> drawn(static_cast<size_t>(s.width) * s.height * 4, 255);
+    const double cells[] = {29.0, 83.0, 190.0};
+    for (int y = 0; y < s.height; ++y) {
+        for (int x = 0; x < s.width; ++x) {
+            const double u = (x + 0.5) / s.width * 16.0 / 9.0, v = (y + 0.5) / s.height;
+            double value = 20.5;
+            for (int k = 0; k < 3; ++k) {
+                const double c = std::cos(0.4 + 0.9 * k), n = std::sin(0.4 + 0.9 * k);
+                value += 65.0 * Hash(static_cast<int64_t>(std::floor((u * c + v * n) * cells[k] + 500.0)),
+                                     static_cast<int64_t>(std::floor((v * c - u * n) * cells[k] + 500.0)), k);
+            }
+            uint8_t* p = &drawn[(static_cast<size_t>(y) * s.width + x) * 4];
+            p[0] = p[1] = p[2] = static_cast<uint8_t>(value);
+        }
+    }
+    return StretchRgba(StretchRgba(drawn, s.width, s.height, s.midWidth, s.midHeight), s.midWidth,
+                       s.midHeight, width, height);
+}
+
 // A frame as a capture card delivers it, from a gray picture.
 ComPtr<IMFSample> MakeSample(const std::vector<uint8_t>& rgba, FrameFormat& format) {
     format.subtype = MFVideoFormat_NV12;
@@ -670,8 +692,8 @@ void TestStretchWatcher() {
     }
     {
         FrameFormat format;
-        const auto a = MakeSample(StretchedTwice(first, 1920, 1080), format);
-        const auto b = MakeSample(StretchedTwice(second, 1920, 1080), format);
+        const auto a = MakeSample(TilesStretchedTwice(first, 1920, 1080), format);
+        const auto b = MakeSample(TilesStretchedTwice(second, 1920, 1080), format);
         StretchWatcher watcher;
         double longest = 0.0;
         // Offers a frame every few milliseconds until its size is found.
