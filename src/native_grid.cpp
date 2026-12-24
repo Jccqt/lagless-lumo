@@ -50,6 +50,15 @@ constexpr int kSteps[] = {5, 9, 14, 20, 27};  // how far away the compared sizes
 // to be found. After this many frames in a row that fit nothing, let go.
 constexpr double kKeepDip = 1.2;
 constexpr int kMissesToForget = 30;
+// A width may miss its best by a pixel from frame to frame, so it only counts
+// as changed when a neighbour is clearly better or it hardly stands out.
+constexpr double kWidthSlack = 0.95;
+constexpr double kKeepWidthDip = 1.1;
+// A new size: how many lines the first scan uses, how many sizes it hands
+// on, and how often a scan that finds nothing is followed by a full one.
+constexpr size_t kQuickLines = 12;
+constexpr size_t kQuickTries = 4;
+constexpr int kMissesPerFullScan = 4;
 
 double Cubic(double x, double b, double c) {
     x = std::fabs(x);
@@ -112,6 +121,22 @@ public:
             const auto start = lines.begin() + static_cast<std::ptrdiff_t>(i) * length;
             AddLine(std::vector<double>(start, start + length));
         }
+    }
+
+    // Only the lines that hold the most of these pieces, and only those pieces.
+    AxisProbe Busiest(const std::vector<size_t>& pieces, size_t count) const {
+        std::vector<std::vector<int>> starts(lines_.size());
+        for (size_t piece : pieces) starts[tiles_[piece].line].push_back(tiles_[piece].start);
+        std::vector<size_t> order(lines_.size());
+        for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+        std::stable_sort(order.begin(), order.end(),
+                         [&](size_t a, size_t b) { return starts[a].size() > starts[b].size(); });
+        AxisProbe busy(length_);
+        for (size_t i = 0; i < std::min(count, order.size()); ++i) {
+            for (int start : starts[order[i]]) busy.tiles_.push_back({static_cast<int>(i), start});
+            busy.lines_.push_back(lines_[order[i]]);
+        }
+        return busy;
     }
 
     int Length() const { return length_; }
@@ -213,6 +238,7 @@ private:
     struct Tile {
         int line, start;
     };
+    explicit AxisProbe(int length) : length_(length) {}
     void AddLine(std::vector<double> line) {
         for (int start = kTile; start + 2 * kTile <= length_; start += kTile) {
             double detail = 0.0;
@@ -294,6 +320,45 @@ public:
         return best;
     }
 
+    // Quicker still, for following a game that changes its size: the sizes
+    // are first tried on a few busy lines, and the best confirmed on all.
+    Pair Follow(int mid) const {
+        const double shape = static_cast<double>(across_.Length()) / down_.Length();
+        const int midWidth = static_cast<int>(std::lround(mid * shape));
+        const std::vector<size_t> piecesDown = Explained(down_, mid);
+        const std::vector<size_t> piecesAcross = Explained(across_, midWidth);
+        if (piecesDown.size() < kMinExplained || piecesAcross.size() < kMinExplained) return {};
+        const AxisProbe quick = down_.Busiest(piecesDown, kQuickLines);
+        std::vector<size_t> all(quick.Pieces());
+        for (size_t i = 0; i < all.size(); ++i) all[i] = i;
+        const int from = mid / 2, to = mid * 975 / 1000;
+        std::vector<double> errors;
+        for (int low = from; low <= to; ++low) {
+            if (Cancelled()) return {};
+            errors.push_back(Error(quick, mid, low, all));
+        }
+        for (int near : Tops(Dips(errors), from, kQuickTries)) {
+            // On every line, the best size can be the one beside it.
+            int height = 0;
+            double error = 1e9;
+            for (int low = near - 1; low <= near + 1; ++low) {
+                const double e = Error(down_, mid, low, piecesDown);
+                if (e >= error) continue;
+                error = e;
+                height = low;
+            }
+            if (Cancelled() || height > mid * 94 / 100) continue;
+            const double dip = InnerDip(down_, mid, height, error, 1.0, piecesDown);
+            if (dip < kPairWeakestDip) continue;
+            Pair pair = Measure(mid, midWidth, height, error, dip, shape, piecesAcross, piecesDown);
+            if (!pair.Found()) continue;
+            pair.piecesAcross = piecesAcross;
+            pair.piecesDown = piecesDown;
+            return pair;
+        }
+        return {};
+    }
+
     // Whether sizes found in an earlier frame still fit. Quicker again.
     bool StillFits(const StretchSizes& s) const {
         const std::vector<size_t> piecesDown = Explained(down_, s.midHeight);
@@ -302,7 +367,17 @@ public:
         for (int next : {s.height - 1, s.height + 1}) {
             if (Error(down_, s.midHeight, next, piecesDown) < error) return false;
         }
-        return InnerDip(down_, s.midHeight, s.height, error, 1.0, piecesDown) >= kKeepDip;
+        if (InnerDip(down_, s.midHeight, s.height, error, 1.0, piecesDown) < kKeepDip) return false;
+
+        // A game can change its width alone.
+        const std::vector<size_t> piecesAcross = Explained(across_, s.midWidth);
+        if (piecesAcross.size() < kMinExplained) return false;
+        const double wide = Error(across_, s.midWidth, s.width, piecesAcross);
+        for (int next : {s.width - 1, s.width + 1}) {
+            if (Error(across_, s.midWidth, next, piecesAcross) < wide * kWidthSlack) return false;
+        }
+        const double shape = static_cast<double>(across_.Length()) / down_.Length();
+        return InnerDip(across_, s.midWidth, s.width, wide, shape, piecesAcross) >= kKeepWidthDip;
     }
 
     static double Error(const AxisProbe& axis, int mid, int low, const std::vector<size_t>& pieces,
@@ -384,28 +459,35 @@ private:
         std::vector<Pair> pairs;
         for (int height : Tops(dips, from, kInnerTries)) {
             if (height > mid * 94 / 100) continue;
-            // Games round the width in their own way, so try the ones around it.
-            Pair pair;
-            double error = 1e9;
-            const int near = static_cast<int>(height * shape);
-            for (int width = near - 2; width <= near + 2; ++width) {
-                const double e = Error(across_, midWidth, width, piecesAcross);
-                if (e >= error) continue;
-                error = e;
-                pair.width = width;
-            }
-            pair.height = height;
-            pair.midWidth = midWidth;
-            pair.midHeight = mid;
-            pair.innerDown = dips[height - from];
-            pair.innerAcross = InnerDip(across_, midWidth, pair.width, error, shape, piecesAcross);
-            pair.outerDown = OuterDip(down_, mid, height, errors[height - from], 1.0, piecesDown);
-            pair.outerAcross = OuterDip(across_, midWidth, pair.width, error, shape, piecesAcross);
-            pair.share = std::sqrt(static_cast<double>(piecesAcross.size()) / across_.Pieces() *
-                                   piecesDown.size() / down_.Pieces());
-            pairs.push_back(std::move(pair));
+            pairs.push_back(Measure(mid, midWidth, height, errors[height - from], dips[height - from],
+                                    shape, piecesAcross, piecesDown));
         }
         return pairs;
+    }
+
+    // Finds the width that goes with a height, and how far each size stands out.
+    Pair Measure(int mid, int midWidth, int height, double errorDown, double innerDown, double shape,
+                 const std::vector<size_t>& piecesAcross, const std::vector<size_t>& piecesDown) const {
+        // Games round the width in their own way, so try the ones around it.
+        Pair pair;
+        double error = 1e9;
+        const int near = static_cast<int>(height * shape);
+        for (int width = near - 2; width <= near + 2; ++width) {
+            const double e = Error(across_, midWidth, width, piecesAcross);
+            if (e >= error) continue;
+            error = e;
+            pair.width = width;
+        }
+        pair.height = height;
+        pair.midWidth = midWidth;
+        pair.midHeight = mid;
+        pair.innerDown = innerDown;
+        pair.innerAcross = InnerDip(across_, midWidth, pair.width, error, shape, piecesAcross);
+        pair.outerDown = OuterDip(down_, mid, height, errorDown, 1.0, piecesDown);
+        pair.outerAcross = OuterDip(across_, midWidth, pair.width, error, shape, piecesAcross);
+        pair.share = std::sqrt(static_cast<double>(piecesAcross.size()) / across_.Pieces() *
+                               piecesDown.size() / down_.Pieces());
+        return pair;
     }
 
     // Steps grow with the axis, so they cover the same share of it.
@@ -723,7 +805,8 @@ void SampleStretchLines(const uint8_t* plane, std::ptrdiff_t pitch, int width, i
     }
 }
 
-const StretchSizes& LiveStretchFinder::Update(const StretchLines& lines) {
+const StretchSizes& LiveStretchFinder::Update(const StretchLines& lines, bool everything) {
+    foundNothing_ = false;
     if (lines.width < 128 || lines.height < 128) return current_;
     const AxisProbe across(lines.rows, lines.rowCount, lines.width);
     const AxisProbe down(lines.columns, lines.columnCount, lines.height);
@@ -738,7 +821,10 @@ const StretchSizes& LiveStretchFinder::Update(const StretchLines& lines) {
             misses_ = 0;
             return current_;
         }
-        const PairSearch::Pair pair = search.BestFor(current_.midHeight);
+        PairSearch::Pair pair = search.Follow(current_.midHeight);
+        if (!pair.Found() && misses_ % kMissesPerFullScan == kMissesPerFullScan - 1) {
+            pair = search.BestFor(current_.midHeight);
+        }
         if (pair.Found()) {
             current_ = sizes(pair);
             misses_ = 0;
@@ -750,21 +836,33 @@ const StretchSizes& LiveStretchFinder::Update(const StretchLines& lines) {
     // A size in between counts once it holds in a second frame. It is kept
     // after letting go, so coming back from a menu is quick.
     if (midHint_ > 0) {
-        const PairSearch::Pair pair = search.BestFor(midHint_);
+        PairSearch::Pair pair = search.Follow(midHint_);
+        if (!pair.Found() && everything) pair = search.BestFor(midHint_);
         if (pair.Found()) {
             current_ = sizes(pair);
             misses_ = 0;
             return current_;
         }
     }
+    foundNothing_ = true;
+    if (!everything) return current_;
     const PairSearch::Pair pair = search.Best();
-    if (pair.Found()) midHint_ = pair.midHeight;
+    if (pair.Found()) {
+        midHint_ = pair.midHeight;
+        foundNothing_ = false;
+    }
     return current_;
 }
 
 void LiveStretchFinder::Reset() {
     current_ = {};
     midHint_ = 0;
+    misses_ = 0;
+}
+
+void LiveStretchFinder::StartFrom(const StretchSizes& sizes) {
+    current_ = sizes;
+    midHint_ = sizes.midHeight;
     misses_ = 0;
 }
 
@@ -782,18 +880,21 @@ ResizeTable RecoverTable(int drawn, int mid, int full) {
         t.first[i] = std::clamp(centre - kRecoverTaps / 2, 0, full - kRecoverTaps);
     }
     // Solving for a line with a single bright pixel gives that pixel's weight
-    // in every drawn one. Weights further out are tiny and left off.
+    // in every drawn one. Weights further out are tiny and left off, so one
+    // solve can hold many bright pixels, as long as they are far apart.
+    constexpr int kApart = 64;
+    static_assert(kApart >= 4 * kRecoverTaps, "one bright pixel would show in another's weights");
     std::vector<double> one(static_cast<size_t>(full), 0.0), column(static_cast<size_t>(drawn));
     std::vector<double> total(static_cast<size_t>(drawn), 0.0);
     std::vector<double> weights(t.weights.size(), 0.0);
-    for (int p = 0; p < full; ++p) {
-        one[p] = 1.0;
+    for (int start = 0; start < std::min(kApart, full); ++start) {
+        for (int p = start; p < full; p += kApart) one[p] = 1.0;
         stretch.Recover(one.data(), column.data());
-        one[p] = 0.0;
-        const int near = static_cast<int>((p + 0.5) * drawn / full);
-        for (int i = std::max(0, near - kRecoverTaps); i <= std::min(drawn - 1, near + kRecoverTaps); ++i) {
-            const int k = p - t.first[i];
-            if (k < 0 || k >= kRecoverTaps) continue;
+        for (int p = start; p < full; p += kApart) one[p] = 0.0;
+        for (int i = 0; i < drawn; ++i) {
+            // The one bright pixel in reach of this drawn pixel, if any.
+            const int k = ((start - t.first[i]) % kApart + kApart) % kApart;
+            if (k >= kRecoverTaps) continue;
             weights[static_cast<size_t>(i) * kRecoverTaps + k] = column[i];
             total[i] += column[i];
         }

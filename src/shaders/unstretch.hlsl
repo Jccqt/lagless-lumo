@@ -28,6 +28,9 @@ cbuffer UnstretchConstants : register(b0) {
     float leftoverLow;   // leftovers up to this are normal
     float leftoverHigh;  // from this on, keep the captured pixel
     float grain;      // changes around this size or smaller are mostly noise
+    float smoothLow;   // neighbours this close are a smooth area: leave it
+    float smoothHigh;  // from this on, sharpen fully
+    float2 pad;
 };
 
 Texture2D<float4> picture : register(t0);
@@ -102,11 +105,12 @@ float EnlargePS(VsOut i) : SV_Target {
 float Enlarged(int2 p) { return input.Load(int3(clamp(p, int2(0, 0), size - 1), 0)); }
 
 // FSR 1's sharpener (RCAS) for one channel: as strong as it can be without
-// going past the pixels around it.
-float Sharpened(int2 p) {
+// going past the pixels around it. range: how far those pixels differ.
+float Sharpened(int2 p, out float range) {
     const float b = Enlarged(p + int2(0, -1)), d = Enlarged(p + int2(-1, 0)), e = Enlarged(p);
     const float f = Enlarged(p + int2(1, 0)), h = Enlarged(p + int2(0, 1));
     const float low = min(min(b, d), min(f, h)), high = max(max(b, d), max(f, h));
+    range = max(high, e) - min(low, e);
     const float hitLow = low / max(4.0 * high, 1e-5);
     const float hitHigh = (1.0 - high) / min(4.0 * low - 4.0, -1e-5);
     const float lobe = max(-0.1875, min(max(-hitLow, hitHigh), 0.0)) * sharpness;
@@ -123,7 +127,8 @@ float4 ComposePS(VsOut i) : SV_Target {
         }
     }
     const float trust = 1.0 - saturate((worst - leftoverLow) / (leftoverHigh - leftoverLow));
-    float change = Sharpened(p) - Brightness(p);
-    change *= abs(change) / (abs(change) + grain);
+    float range;
+    float change = Sharpened(p, range) - Brightness(p);
+    change *= abs(change) / (abs(change) + grain) * smoothstep(smoothLow, smoothHigh, range);
     return float4(saturate(captured.rgb + trust * change), 1.0);
 }

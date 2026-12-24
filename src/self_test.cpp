@@ -1,6 +1,7 @@
 #include "self_test.h"
 
 #include <d3d11.h>
+#include <mfapi.h>
 #include <wincodec.h>
 #include <windows.h>
 #include <wrl/client.h>
@@ -534,14 +535,8 @@ void TestRestore(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Verte
     restorer.Shutdown();
 }
 
-// Unstretch on a scene drawn at 1216x684, stretched to 1728x972, then to
-// 1920x1080, with a HUD drawn at full size: the picture must get closer to
-// the scene drawn at 1080p, and the HUD must stay as it was.
-void TestUnstretch(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11VertexShader* vs,
-                   ID3D11SamplerState* sampler, bool timing) {
-    const int w = 1920, h = 1080;
-    const StretchSizes sizes{1216, 684, 1728, 972};
-    // Slanted bars and thin lines, averaged over each pixel.
+// Slanted bars and thin lines, averaged over each pixel.
+std::vector<uint8_t> DrawBars(int width, int height) {
     auto scene = [](double u, double v) {
         double value = 105.0 + 45.0 * std::sin(5.0 * u + 3.0 * v);
         const double a = u * 31.0 + v * 9.0, b = u * 13.0 - v * 37.0;
@@ -549,24 +544,35 @@ void TestUnstretch(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Ver
         if (b - std::floor(b) < 0.12) value -= 55.0;
         return value;
     };
-    auto drawAt = [&](int dw, int dh) {
-        std::vector<uint8_t> out(static_cast<size_t>(dw) * dh * 4, 255);
-        for (int y = 0; y < dh; ++y) {
-            for (int x = 0; x < dw; ++x) {
-                double sum = 0.0;
-                for (int s = 0; s < 9; ++s) {
-                    sum += scene((x + (s % 3 + 0.5) / 3.0) / dw, (y + (s / 3 + 0.5) / 3.0) / dh);
-                }
-                uint8_t* p = &out[(static_cast<size_t>(y) * dw + x) * 4];
-                p[0] = p[1] = p[2] = static_cast<uint8_t>(sum / 9.0 + 0.5);
+    std::vector<uint8_t> out(static_cast<size_t>(width) * height * 4, 255);
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            double sum = 0.0;
+            for (int s = 0; s < 9; ++s) {
+                sum += scene((x + (s % 3 + 0.5) / 3.0) / width, (y + (s / 3 + 0.5) / 3.0) / height);
             }
+            uint8_t* p = &out[(static_cast<size_t>(y) * width + x) * 4];
+            p[0] = p[1] = p[2] = static_cast<uint8_t>(sum / 9.0 + 0.5);
         }
-        return out;
-    };
-    auto captured = StretchRgba(StretchRgba(drawAt(sizes.width, sizes.height), sizes.width, sizes.height,
-                                            sizes.midWidth, sizes.midHeight),
-                                sizes.midWidth, sizes.midHeight, w, h);
-    const auto ideal = drawAt(w, h);
+    }
+    return out;
+}
+
+// That scene as a game would send it: drawn small and stretched twice.
+std::vector<uint8_t> StretchedTwice(const StretchSizes& s, int width, int height) {
+    return StretchRgba(StretchRgba(DrawBars(s.width, s.height), s.width, s.height, s.midWidth, s.midHeight),
+                       s.midWidth, s.midHeight, width, height);
+}
+
+// Unstretch on a scene drawn at 1216x684, stretched to 1728x972, then to
+// 1920x1080, with a HUD drawn at full size: the picture must get closer to
+// the scene drawn at 1080p, and the HUD must stay as it was.
+void TestUnstretch(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11VertexShader* vs,
+                   ID3D11SamplerState* sampler, bool timing) {
+    const int w = 1920, h = 1080;
+    const StretchSizes sizes{1216, 684, 1728, 972};
+    auto captured = StretchedTwice(sizes, w, h);
+    const auto ideal = DrawBars(w, h);
     auto inHud = [](int x, int y) { return x >= 200 && x < 700 && y >= 800 && y < 1000; };
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
@@ -632,6 +638,72 @@ void TestUnstretch(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Ver
         }
     }
     unstretcher.Shutdown();
+}
+
+// A frame as a capture card delivers it, from a gray picture.
+ComPtr<IMFSample> MakeSample(const std::vector<uint8_t>& rgba, FrameFormat& format) {
+    format.subtype = MFVideoFormat_NV12;
+    format.width = 1920;
+    format.height = 1080;
+    format.stride = 1920;
+    const DWORD pixels = 1920 * 1080, length = pixels * 3 / 2;
+    ComPtr<IMFSample> sample;
+    ComPtr<IMFMediaBuffer> buffer;
+    BYTE* data = nullptr;
+    if (FAILED(MFCreateSample(&sample)) || FAILED(MFCreateMemoryBuffer(length, &buffer)) ||
+        FAILED(buffer->Lock(&data, nullptr, nullptr))) {
+        return nullptr;
+    }
+    for (DWORD i = 0; i < pixels; ++i) data[i] = rgba[static_cast<size_t>(i) * 4];
+    memset(data + pixels, 128, pixels / 2);
+    buffer->Unlock();
+    if (FAILED(buffer->SetCurrentLength(length)) || FAILED(sample->AddBuffer(buffer.Get()))) return nullptr;
+    return sample;
+}
+
+// The measuring thread, fed frames the way the picture's thread feeds it.
+void TestStretchWatcher() {
+    const StretchSizes first{1216, 684, 1728, 972}, second{1280, 720, 1728, 972};
+    if (FAILED(MFStartup(MF_VERSION, MFSTARTUP_LITE))) {
+        Note(L"Unstretch: Media Foundation is missing here, so handing frames over was not tested.");
+        return;
+    }
+    {
+        FrameFormat format;
+        const auto a = MakeSample(StretchedTwice(first, 1920, 1080), format);
+        const auto b = MakeSample(StretchedTwice(second, 1920, 1080), format);
+        StretchWatcher watcher;
+        double longest = 0.0;
+        // Offers a frame every few milliseconds until its size is found.
+        auto waitFor = [&](IMFSample* sample, const StretchSizes& sizes) {
+            LARGE_INTEGER began, now, frequency;
+            QueryPerformanceFrequency(&frequency);
+            QueryPerformanceCounter(&began);
+            for (double ms = 0.0; ms < 30000.0;) {
+                LARGE_INTEGER before;
+                QueryPerformanceCounter(&before);
+                watcher.Offer(sample, format);
+                QueryPerformanceCounter(&now);
+                const double perMs = 1000.0 / static_cast<double>(frequency.QuadPart);
+                longest = std::max(longest, static_cast<double>(now.QuadPart - before.QuadPart) * perMs);
+                ms = static_cast<double>(now.QuadPart - began.QuadPart) * perMs;
+                const auto plan = watcher.Plan();
+                if (plan && plan->sizes == sizes) return ms;
+                Sleep(5);
+            }
+            return -1.0;
+        };
+        const double found = a && b ? waitFor(a.Get(), first) : -1.0;
+        const double followed = found >= 0.0 ? waitFor(b.Get(), second) : -1.0;
+        Note(L"Unstretch: first size found after %.0f ms, a new size after %.0f ms; handing a frame "
+             L"over took %.2f ms at most.", found, followed, longest);
+        Expect(found >= 0.0, L"Unstretch: the measuring thread finds the size of the frames it gets");
+        Expect(followed >= 0.0, L"Unstretch: it follows the game to a new size");
+        watcher.Reset();
+        Expect(!watcher.Plan(), L"Unstretch: a new video format starts it over");
+        watcher.Stop();
+    }
+    MFShutdown();
 }
 
 void TestFsr1(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11VertexShader* vs,
@@ -746,7 +818,7 @@ double MsSince(LONGLONG start) {
     return static_cast<double>(now.QuadPart - start) * 1000.0 / static_cast<double>(frequency.QuadPart);
 }
 
-int UnstretchPicture(const std::wstring& in, const std::wstring& out) {
+int EnhancePicture(const std::wstring& in, const std::wstring& out, bool restore) {
     std::vector<uint8_t> rgba;
     UINT width = 0, height = 0;
     if (!LoadPicture(in, rgba, width, height)) {
@@ -758,29 +830,43 @@ int UnstretchPicture(const std::wstring& in, const std::wstring& out) {
         luma[i] = static_cast<uint8_t>(0.2126 * rgba[i * 4] + 0.7152 * rgba[i * 4 + 1] +
                                        0.0722 * rgba[i * 4 + 2] + 0.5);
     }
-    // Three frames: the first find, the check, then following it.
     LARGE_INTEGER start;
-    QueryPerformanceCounter(&start);
-    StretchLines lines;
-    SampleStretchLines(luma.data(), static_cast<int>(width), static_cast<int>(width),
-                       static_cast<int>(height), 1, lines);
-    const double sampleMs = MsSince(start.QuadPart);
-    LiveStretchFinder finder;
-    double ms[3] = {};
-    for (double& took : ms) {
+    StretchSizes sizes;
+    if (!restore) {
+        // Three frames: the first find, the check, then following it.
         QueryPerformanceCounter(&start);
-        finder.Update(lines);
-        took = MsSince(start.QuadPart);
+        StretchLines lines;
+        SampleStretchLines(luma.data(), static_cast<int>(width), static_cast<int>(width),
+                           static_cast<int>(height), 1, lines);
+        const double sampleMs = MsSince(start.QuadPart);
+        LiveStretchFinder finder;
+        double ms[3] = {};
+        for (double& took : ms) {
+            QueryPerformanceCounter(&start);
+            finder.Update(lines);
+            took = MsSince(start.QuadPart);
+        }
+        sizes = finder.Current();
+        Note(L"Copying lines took %.2f ms; measuring took %.0f, %.0f and %.0f ms on another thread's time.",
+             sampleMs, ms[0], ms[1], ms[2]);
+        if (!sizes.Known()) {
+            Note(L"No two stretches found, so the picture would be left alone.");
+            return 3;
+        }
+        Note(L"Drawn at %dx%d, stretched to %dx%d, then to %ux%u.", sizes.width, sizes.height,
+             sizes.midWidth, sizes.midHeight, width, height);
+
+        // As if the game had just changed to this size from a smaller one.
+        StretchSizes other = sizes;
+        other.height -= 31;
+        other.width -= 55;
+        finder.StartFrom(other);
+        QueryPerformanceCounter(&start);
+        const StretchSizes followed = finder.Update(lines);
+        Note(L"Following from %dx%d took %.0f ms and gave %dx%d (%s).", other.width, other.height,
+             MsSince(start.QuadPart), followed.width, followed.height,
+             followed == sizes ? L"the same" : L"DIFFERENT");
     }
-    const StretchSizes sizes = finder.Current();
-    Note(L"Copying lines took %.2f ms; measuring took %.0f, %.0f and %.0f ms on another thread's time.",
-         sampleMs, ms[0], ms[1], ms[2]);
-    if (!sizes.Known()) {
-        Note(L"No two stretches found, so the picture would be left alone.");
-        return 3;
-    }
-    Note(L"Drawn at %dx%d, stretched to %dx%d, then to %ux%u.", sizes.width, sizes.height,
-         sizes.midWidth, sizes.midHeight, width, height);
 
     Gpu gpu;
     ComPtr<ID3D11Texture2D> inTex, outTex;
@@ -792,13 +878,24 @@ int UnstretchPicture(const std::wstring& in, const std::wstring& out) {
         return 1;
     }
     Unstretcher unstretcher;
-    unstretcher.Init(gpu.device.Get(), gpu.context.Get(), gpu.vs.Get(), gpu.sampler.Get());
-    QueryPerformanceCounter(&start);
-    const auto plan = MakeUnstretchPlan(sizes, static_cast<int>(width), static_cast<int>(height));
-    Note(L"Working out the tables took %.0f ms, also on the other thread.", MsSince(start.QuadPart));
-    if (!unstretcher.Run(inSrv.Get(), width, height, plan, outRtv.Get())) return 1;
-    const auto got = ReadBack(gpu.device.Get(), gpu.context.Get(), outTex.Get(), width, height);
+    Restorer restorer;
+    bool ran = false;
+    if (restore) {
+        restorer.Init(gpu.device.Get(), gpu.context.Get(), gpu.vs.Get());
+        const StretchInfo stretch = DetectStretch(luma.data(), static_cast<int>(width),
+                                                  static_cast<int>(width), static_cast<int>(height), 1);
+        ran = restorer.Run(inSrv.Get(), width, height, stretch, outRtv.Get());
+    } else {
+        unstretcher.Init(gpu.device.Get(), gpu.context.Get(), gpu.vs.Get(), gpu.sampler.Get());
+        QueryPerformanceCounter(&start);
+        const auto plan = MakeUnstretchPlan(sizes, static_cast<int>(width), static_cast<int>(height));
+        Note(L"Working out the tables took %.0f ms, also on the other thread.", MsSince(start.QuadPart));
+        ran = unstretcher.Run(inSrv.Get(), width, height, plan, outRtv.Get());
+    }
+    const auto got = ran ? ReadBack(gpu.device.Get(), gpu.context.Get(), outTex.Get(), width, height)
+                         : std::vector<uint8_t>();
     unstretcher.Shutdown();
+    restorer.Shutdown();
     if (got.empty()) return 1;
     std::vector<uint8_t> bgr(luma.size() * 3);
     double change = 0.0;
@@ -817,9 +914,9 @@ int UnstretchPicture(const std::wstring& in, const std::wstring& out) {
 
 }  // namespace
 
-int RunUnstretchPicture(const std::wstring& in, const std::wstring& out) {
+int RunOnPicture(const std::wstring& in, const std::wstring& out, bool restore) {
     if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 1;
-    const int code = UnstretchPicture(in, out);
+    const int code = EnhancePicture(in, out, restore);
     ConsolePrint(report);
     CoUninitialize();
     return code;
@@ -849,6 +946,7 @@ int RunSelfTest(bool onGpu) {
     }
     TestRestore(device.Get(), context.Get(), vs.Get());
     TestUnstretch(device.Get(), context.Get(), vs.Get(), sampler.Get(), onGpu);
+    TestStretchWatcher();
     TestFsr1(device.Get(), context.Get(), vs.Get(), sampler.Get());
     if (kCompiledShaderCount > 0) {  // 0 when the build could not compile them
         Expect(ShadersCompiledFromSource() == 0,

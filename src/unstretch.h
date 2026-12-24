@@ -17,6 +17,7 @@
 #include <thread>
 
 #include "native_grid.h"
+#include "video_capture.h"
 
 namespace lumo {
 
@@ -32,9 +33,10 @@ class StretchWatcher {
 public:
     ~StretchWatcher() { Stop(); }
 
-    // Offers a frame's brightness. Copies a few lines of it when the last
-    // measurement is done and the next one is due; otherwise does nothing.
-    void Offer(const uint8_t* plane, std::ptrdiff_t pitch, int width, int height, int step);
+    // Offers a frame. Hands it to the measuring thread when that is done with
+    // the last one and the next is due; otherwise does nothing. That thread
+    // copies the few lines it needs, so nothing is copied here.
+    void Offer(IMFSample* sample, const FrameFormat& format);
     // The newest plan, or null while no two stretches are known.
     std::shared_ptr<const UnstretchPlan> Plan();
     // Forgets everything, for a new video format or when turned off.
@@ -51,9 +53,10 @@ private:
     bool stop_ = false;                // the rest is guarded by mutex_
     bool busy_ = false;
     bool restart_ = false;
-    StretchLines lines_;
+    Microsoft::WRL::ComPtr<IMFSample> sample_;  // held only until its lines are copied
+    FrameFormat format_;
     std::shared_ptr<const UnstretchPlan> plan_;
-    long long nextOffer_ = 0;  // milliseconds, render thread only
+    std::atomic<long long> nextOffer_{0};  // milliseconds
 };
 
 class Unstretcher {
@@ -82,6 +85,9 @@ private:
         float leftoverLow;
         float leftoverHigh;
         float grain;
+        float smoothLow;
+        float smoothHigh;
+        float pad[2];
     };
     struct Surface {
         Microsoft::WRL::ComPtr<ID3D11Texture2D> tex;

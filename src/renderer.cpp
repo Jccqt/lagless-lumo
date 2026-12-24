@@ -348,6 +348,7 @@ bool Renderer::EnsureFrameTextures(const FrameFormat& format) {
     stretchTracker_.Reset();
     stretchPeriod_ = 0;
     stretchWatcher_.Reset();
+    unstretchPlan_.reset();
     for (auto& slot : staging_) slot = StagingSlot{};
     nextStaging_ = 0;
     hasFrame_ = false;
@@ -501,18 +502,6 @@ bool Renderer::UploadFrame(const CapturedFrame& frame, LumaGrid* grid) {
         }
     }
 
-    // Unstretch measures the sizes on another thread, from a few lines
-    // copied here now and then.
-    const bool unstretch = unstretch_.load() && !unstretcher_.Failed();
-    if (unstretch) {
-        stretchWatcher_.Offer(data, pitch, static_cast<int>(f.width), static_cast<int>(f.height),
-                              f.subtype == MFVideoFormat_YUY2 ? 2 : 1);
-    } else if (unstretchWasOn_) {
-        stretchWatcher_.Reset();
-        unstretchHeight_ = 0;
-    }
-    unstretchWasOn_ = unstretch;
-
     bool ok = false;
     int slot = 0;
     D3D11_MAPPED_SUBRESOURCE mapped = {};
@@ -558,6 +547,18 @@ bool Renderer::UploadFrame(const CapturedFrame& frame, LumaGrid* grid) {
     else buffer->Unlock();
 
     if (!ok) return false;
+
+    // Unstretch measures the sizes on another thread, from a frame handed
+    // over now and then. Bigger pictures are left alone: enhanced output
+    // stays within 1920x1080.
+    const bool unstretch = unstretch_.load() && !unstretcher_.Failed() && f.width <= 1920 &&
+                           f.height <= 1080;
+    if (unstretch) stretchWatcher_.Offer(frame.sample.Get(), f);
+    else if (unstretchWasOn_) stretchWatcher_.Reset();
+    unstretchWasOn_ = unstretch;
+    unstretchPlan_ = unstretch ? stretchWatcher_.Plan() : nullptr;
+    unstretchHeight_ = unstretchPlan_ ? unstretchPlan_->sizes.height : 0;
+
     rgbReady_ = false;
     if (f.subtype == MFVideoFormat_YUY2 || NeedsRgb()) ConvertToRgb();
     hasFrame_ = true;
@@ -644,14 +645,11 @@ void Renderer::ConvertToRgb() {
     rgbReady_ = true;
 
     // A picture Unstretch has sharpened doesn't need Restore on top.
-    if (unstretch_.load() && restoredRtv_ && !unstretcher_.Failed()) {
-        const auto plan = stretchWatcher_.Plan();
-        unstretchHeight_ = plan ? plan->sizes.height : 0;
-        if (plan && unstretcher_.Run(rgbSrv_.Get(), format_.width, format_.height, plan,
-                                     restoredRtv_.Get())) {
-            context_->CopyResource(rgb_.Get(), restored_.Get());
-            return;
-        }
+    if (unstretchPlan_ && restoredRtv_ && !unstretcher_.Failed() &&
+        unstretcher_.Run(rgbSrv_.Get(), format_.width, format_.height, unstretchPlan_,
+                         restoredRtv_.Get())) {
+        context_->CopyResource(rgb_.Get(), restored_.Get());
+        return;
     }
     if (restore_.load() && restoredRtv_ && !restorer_.Failed() &&
         restorer_.Run(rgbSrv_.Get(), format_.width, format_.height, stretchTracker_.Current(),

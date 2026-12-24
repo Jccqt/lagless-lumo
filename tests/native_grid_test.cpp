@@ -308,8 +308,22 @@ void TestLive() {
     CHECK((finder.Update(dark) == StretchSizes{640, 720, 864, 972}));   // a dark moment
     CHECK((finder.Update(at684) == StretchSizes{608, 684, 864, 972}));
 
+    // The width alone changed, as the finder sees it: it must not stay.
+    finder.StartFrom({576, 684, 864, 972});
+    CHECK((finder.Update(at684) == StretchSizes{608, 684, 864, 972}));
+    // Quick looks alone bring a known game back after a menu.
+    LiveStretchFinder back;
+    back.StartFrom({608, 684, 864, 972});
+    for (int i = 0; i < 40 && back.Current().Known(); ++i) back.Update(native);
+    CHECK(!back.Current().Known());
+    CHECK(back.HasHint());
+    CHECK(!back.Update(native, false).Known());
+    CHECK(back.FoundNothing());
+    CHECK((back.Update(at684, false) == StretchSizes{608, 684, 864, 972}));
+
     LiveStretchFinder other;
     for (int i = 0; i < 3; ++i) CHECK(!other.Update(native).Known());
+    CHECK(other.FoundNothing());
 }
 
 // The tables the graphics card uses must do the same as the full solve.

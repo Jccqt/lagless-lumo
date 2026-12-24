@@ -63,8 +63,9 @@ struct Options {
     bool help = false;
     bool selfTest = false;
     bool selfTestGpu = false;      // the self-test on the real graphics card
-    std::wstring unstretchIn;      // run Unstretch on this screenshot, then exit
-    std::wstring unstretchOut;     // and write the result here
+    std::wstring pictureIn;        // run an enhancement on this screenshot, then exit
+    std::wstring pictureOut;       // and write the result here
+    bool pictureRestore = false;   // Restore instead of Unstretch
 };
 
 // Parses the process command line. On error, returns false and sets error.

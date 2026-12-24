@@ -6,6 +6,7 @@
 #include <utility>
 #include <vector>
 
+#include "frame_copy.h"
 #include "log.h"
 #include "shader_compile.h"
 #include "upscaler.h"
@@ -15,16 +16,24 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-// How long to wait between measurements. Looking for the first find is much
-// more work than following it, so that is done less often.
+// How long to wait after a measurement. Looking for the first find is much
+// more work than following it. A search that finds nothing doubles the wait
+// for the next one, so other games don't keep the processor busy.
 constexpr long long kFollowMs = 100;
-constexpr long long kSearchMs = 1500;
+constexpr long long kSearchMs = 1000;
+constexpr long long kLongestSearchMs = 12000;
+
+long long NowMs() { return static_cast<long long>(GetTickCount64()); }
 
 // Chosen on simulated stretches of real screenshots, see the roadmap.
 constexpr float kSharpness = 0.574f;  // 0.8 stops below full strength
 constexpr float kLeftoverLow = 3.0f / 255.0f;
 constexpr float kLeftoverHigh = 8.0f / 255.0f;
-constexpr float kGrain = 1.0f / 255.0f;
+constexpr float kGrain = 0.5f / 255.0f;
+// Smooth areas show grain most and gain least: where neighbours differ by
+// less than the first, nothing changes. From the second on, all of it does.
+constexpr float kSmoothLow = 4.0f / 255.0f;
+constexpr float kSmoothHigh = 12.0f / 255.0f;
 
 }  // namespace
 
@@ -38,9 +47,8 @@ std::shared_ptr<const UnstretchPlan> MakeUnstretchPlan(const StretchSizes& s, in
     return plan;
 }
 
-void StretchWatcher::Offer(const uint8_t* plane, std::ptrdiff_t pitch, int width, int height, int step) {
-    const long long now = static_cast<long long>(GetTickCount64());
-    if (now < nextOffer_) return;
+void StretchWatcher::Offer(IMFSample* sample, const FrameFormat& format) {
+    if (!sample || NowMs() < nextOffer_) return;
     std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
     if (!lock.owns_lock() || busy_ || stop_) return;
     if (!thread_.joinable()) {
@@ -48,12 +56,12 @@ void StretchWatcher::Offer(const uint8_t* plane, std::ptrdiff_t pitch, int width
             thread_ = std::thread([this] { Work(); });
         } catch (const std::exception&) {
             Log(L"Unstretch could not start measuring; it stays off.");
-            nextOffer_ = now + 60000;
+            nextOffer_ = NowMs() + 60000;
             return;
         }
     }
-    SampleStretchLines(plane, pitch, width, height, step, lines_);
-    nextOffer_ = now + (plan_ ? kFollowMs : kSearchMs);
+    sample_ = sample;
+    format_ = format;
     busy_ = true;
     cancel_ = false;
     lock.unlock();
@@ -80,34 +88,65 @@ void StretchWatcher::Stop() {
         cancel_ = true;
     }
     wake_.notify_one();
-    if (thread_.joinable()) thread_.join();
+    if (thread_.joinable()) {
+        // A search in progress must not keep the app from closing.
+        SetThreadPriority(thread_.native_handle(), THREAD_PRIORITY_NORMAL);
+        thread_.join();
+    }
+    sample_.Reset();
     stop_ = busy_ = restart_ = false;
     plan_.reset();
     nextOffer_ = 0;
 }
 
 void StretchWatcher::Work() {
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     LiveStretchFinder finder(&cancel_);
+    StretchLines lines;
+    long long searchMs = kSearchMs, nextSearch = 0;
     std::unique_lock<std::mutex> lock(mutex_);
     for (;;) {
         wake_.wait(lock, [this] { return stop_ || busy_; });
         if (stop_) return;
         if (restart_) {
             finder.Reset();
+            searchMs = kSearchMs;
+            nextSearch = 0;
             restart_ = false;
         }
-        // lines_ is left alone while busy_ is set, so it can be read unlocked.
+        ComPtr<IMFSample> sample = std::move(sample_);
+        const FrameFormat format = format_;
         lock.unlock();
+        const bool copied = CopyStretchLines(sample.Get(), format, lines);
+        sample.Reset();  // back to the card's pool right away
+
+        // The app runs above other programs. A long search must not, so it
+        // only gets time nothing else wants.
         const StretchSizes before = finder.Current();
-        const StretchSizes now = finder.Update(lines_);
+        SetThreadPriority(GetCurrentThread(),
+                          before.Known() ? THREAD_PRIORITY_LOWEST : THREAD_PRIORITY_IDLE);
+        const bool everything = NowMs() >= nextSearch;
+        const StretchSizes now = copied ? finder.Update(lines, everything) : before;
         std::shared_ptr<const UnstretchPlan> plan;
-        if (now.Known() && now != before) plan = MakeUnstretchPlan(now, lines_.width, lines_.height);
+        if (now.Known() && now != before) plan = MakeUnstretchPlan(now, lines.width, lines.height);
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
         const bool found = plan != nullptr;
         bool lost = false;
         lock.lock();
         busy_ = false;
         if (restart_ || stop_) continue;  // that was for an earlier picture
+        if (!finder.FoundNothing()) {
+            nextOffer_ = NowMs() + kFollowMs;
+            searchMs = kSearchMs;
+            nextSearch = 0;
+        } else {
+            if (everything) {
+                nextSearch = NowMs() + searchMs;
+                searchMs = std::min(searchMs * 2, kLongestSearchMs);
+            }
+            // A game seen before gets a quick look every time, so it is
+            // sharp again soon after a long menu.
+            nextOffer_ = finder.HasHint() ? NowMs() + kSearchMs : nextSearch;
+        }
         if (found) {
             plan_ = std::move(plan);
         } else if (!now.Known() && plan_) {
@@ -116,7 +155,7 @@ void StretchWatcher::Work() {
         }
         if (!found && !lost) continue;
         // The render thread takes the lock too, and writing a file can be slow.
-        const int width = lines_.width, height = lines_.height;
+        const int width = lines.width, height = lines.height;
         lock.unlock();
         if (found) {
             Log(L"Unstretch: the game draws at %dx%d, stretched to %dx%d, then to %dx%d.", now.width,
@@ -273,6 +312,8 @@ bool Unstretcher::Run(ID3D11ShaderResourceView* source, UINT width, UINT height,
     c.leftoverLow = kLeftoverLow;
     c.leftoverHigh = kLeftoverHigh;
     c.grain = kGrain;
+    c.smoothLow = kSmoothLow;
+    c.smoothHigh = kSmoothHigh;
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     if (FAILED(context_->Map(constants_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
     std::memcpy(mapped.pData, &c, sizeof(c));

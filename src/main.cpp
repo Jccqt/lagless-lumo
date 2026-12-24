@@ -114,8 +114,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         return code;
     }
 
-    if (!options.unstretchIn.empty()) {
-        const int code = lumo::RunUnstretchPicture(options.unstretchIn, options.unstretchOut);
+    if (!options.pictureIn.empty()) {
+        const int code =
+            lumo::RunOnPicture(options.pictureIn, options.pictureOut, options.pictureRestore);
         lumo::LogShutdown();
         return code;
     }

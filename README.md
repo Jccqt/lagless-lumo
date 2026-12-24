@@ -190,6 +190,7 @@ Command-line options override saved preferences for the current run.
 | `--self-test` | Run the shader self-test and exit |
 | `--self-test-gpu` | Run it on this PC's graphics card, with timing |
 | `--unstretch-picture <in> <out>` | Run Unstretch on a saved PNG and write the result as a PNG |
+| `--restore-picture <in> <out>` | The same with Restore |
 | `--help` | Show all options |
 
 ## Building from source

@@ -115,6 +115,21 @@ bool CopyFrameToNv12(IMFSample* sample, const FrameFormat& f, std::vector<uint8_
     return true;
 }
 
+bool CopyStretchLines(IMFSample* sample, const FrameFormat& f, StretchLines& lines) {
+    if (!sample || f.width < 2 || f.height < 2) return false;
+    if (f.subtype != MFVideoFormat_NV12 && f.subtype != MFVideoFormat_YUY2) return false;
+    ComPtr<IMFMediaBuffer> buffer;
+    if (FAILED(sample->GetBufferByIndex(0, &buffer))) return false;
+    const BYTE* data = nullptr;
+    LONG pitch = 0;
+    DWORD length = 0;
+    BufferLock lock(buffer.Get());
+    if (!lock.Lock(f, data, pitch, length)) return false;
+    SampleStretchLines(data, pitch, static_cast<int>(f.width), static_cast<int>(f.height),
+                       f.subtype == MFVideoFormat_YUY2 ? 2 : 1, lines);
+    return true;
+}
+
 void Nv12ToBgr(const uint8_t* nv12, UINT32 width, UINT32 height, bool fullRange,
                std::vector<uint8_t>& bgr) {
     const size_t rowBytes = static_cast<size_t>(width) * 3;

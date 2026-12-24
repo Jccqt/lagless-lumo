@@ -105,6 +105,8 @@ Options given here override them for this run only.
   --self-test-gpu         The same on this PC's graphics card, with its timing.
   --unstretch-picture <in.png> <out.png>
                           Run Unstretch on a saved screenshot, then exit.
+  --restore-picture <in.png> <out.png>
+                          The same with Restore, to compare the two.
   --help                  Show this help.
 
 Keys (the defaults; change them in Settings > Hotkeys):
@@ -230,12 +232,13 @@ bool ParseOptions(Options& o, std::wstring& error) {
             o.restore = true;
         } else if (arg == L"--unstretch") {
             o.unstretch = true;
-        } else if (arg == L"--unstretch-picture") {
+        } else if (arg == L"--unstretch-picture" || arg == L"--restore-picture") {
             if (i + 2 < argc) {
-                o.unstretchIn = argv[++i];
-                o.unstretchOut = argv[++i];
+                o.pictureRestore = arg == L"--restore-picture";
+                o.pictureIn = argv[++i];
+                o.pictureOut = argv[++i];
             } else {
-                error = L"--unstretch-picture needs two file names";
+                error = arg + L" needs two file names";
                 ok = false;
             }
         } else if (arg == L"--self-test") {

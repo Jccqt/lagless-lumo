@@ -135,13 +135,21 @@ void SampleStretchLines(const uint8_t* plane, std::ptrdiff_t pitch, int width, i
 
 // Follows the sizes from frame to frame. The first find takes a second or two
 // of work and has to repeat before it counts. After that the size in between
-// is known, so a new drawn size takes a fraction of a second.
+// is known, so a new drawn size is found on a few busy lines first and then
+// confirmed on all of them, which is much quicker.
 class LiveStretchFinder {
 public:
     // cancel, if given, makes a running Update return early.
     explicit LiveStretchFinder(const std::atomic<bool>* cancel = nullptr) : cancel_(cancel) {}
-    const StretchSizes& Update(const StretchLines& lines);
+    // everything: also run the long search when the quick checks find nothing.
+    const StretchSizes& Update(const StretchLines& lines, bool everything = true);
     const StretchSizes& Current() const { return current_; }
+    // Whether the last Update looked for a first size and found none.
+    bool FoundNothing() const { return foundNothing_; }
+    // Whether a size in between is known, so that looking again is quick.
+    bool HasHint() const { return midHint_ > 0; }
+    // Carries on from sizes known already. For tests and tools.
+    void StartFrom(const StretchSizes& sizes);
     void Reset();
 
 private:
@@ -149,6 +157,7 @@ private:
     StretchSizes current_;
     int midHint_ = 0;  // the last size in between seen, tried first
     int misses_ = 0;
+    bool foundNothing_ = false;
 };
 
 // One axis of a resize as a table: each output pixel is a weighted sum of

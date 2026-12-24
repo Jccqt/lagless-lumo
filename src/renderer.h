@@ -13,6 +13,7 @@
 #include <wrl/client.h>
 
 #include <atomic>
+#include <memory>
 
 #include "frame_gen.h"
 #include "frame_gen_logic.h"
@@ -119,7 +120,7 @@ private:
     bool NeedsRgb() const {
         return (smooth_.load() && !frameGen_.Failed()) || UpscalerActive() ||
                (restore_.load() && !restorer_.Failed()) ||
-               (unstretch_.load() && !unstretcher_.Failed());
+               (unstretchPlan_ && !unstretcher_.Failed());
     }
     // FSR 1 only runs when the window shows the video bigger than it is.
     // At the same size or smaller there is nothing to enlarge, and
@@ -210,6 +211,9 @@ private:
     std::atomic<int> unstretchHeight_{0};
     bool unstretchWasOn_ = false;  // render thread only
     StretchWatcher stretchWatcher_;
+    // The sizes for this frame. Null while off or while none are known, and
+    // then the picture takes the same path as with Unstretch off.
+    std::shared_ptr<const UnstretchPlan> unstretchPlan_;
     Unstretcher unstretcher_;
     bool upscalerWasActive_ = false;  // for the log, render thread only
     FrameGenerator frameGen_;
