@@ -74,13 +74,14 @@ uses vsync to avoid tearing. See the [full preset list](SETTINGS.md#game-preset)
 
 ## Picture experiments
 
-Open **Settings > Labs** to try one change at a time. Upscaling, Restore and Smooth mode are
-off by default. Start with the symptom you see on screen.
+Open **Settings > Labs** to try one change at a time. Upscaling, Restore, Unstretch and Smooth
+mode are off by default. Start with the symptom you see on screen.
 
 | What you see | What to try | What to expect |
 | --- | --- | --- |
 | A soft picture when enlarging a smaller capture | [FSR 1 upscaling](SETTINGS.md#upscaling) | Sharpens edges as the picture grows. It skips a 1080p capture shown at 1080p. |
 | Soft text or outlines even with a 1080p signal | [Restore](SETTINGS.md#restore) | A small neural network targets blur from stretching a 720p image to 1080p inside the console. Results vary by game. |
+| A soft world with sharp menus, as in Final Fantasy Resonance | [Unstretch](SETTINGS.md#unstretch) | Measures a game that stretches its picture twice and undoes both. It leaves other games alone. |
 | A 30 fps game repeating frames in a 60 Hz signal | [Smooth mode](SETTINGS.md#smooth-mode) | Estimates an in-between picture when it detects a steady rhythm. This adds about 16.7 ms of intentional delay at 60 Hz while active. |
 
 **For timing-sensitive games, leave Smooth mode off.** It changes how motion looks. The console
@@ -181,11 +182,15 @@ Command-line options override saved preferences for the current run.
 | `--full-range` | Use full (PC) color range |
 | `--upscaler <mode>` | `off`, `fsr1` or `fsr1-sharp` |
 | `--restore` | Enable Restore |
+| `--unstretch` | Enable Unstretch |
 | `--smooth` | Enable Smooth mode |
 | `--smooth-look <look>` | Choose `clean` or `fluid` for uncertain motion |
 | `--smooth-motion <mode>` | Choose `precise` or `blocks` for motion estimation |
 | `--smooth-timing <mode>` | Choose `steady` or `even`; even keeps working in uneven 20 to 30 fps games |
 | `--self-test` | Run the shader self-test and exit |
+| `--self-test-gpu` | Run it on this PC's graphics card, with timing |
+| `--unstretch-picture <in> <out>` | Run Unstretch on a saved PNG and write the result as a PNG |
+| `--restore-picture <in> <out>` | The same with Restore |
 | `--help` | Show all options |
 
 ## Building from source
@@ -214,7 +219,7 @@ need measurements on real hardware.
 | Window, render loop and timing | [app.cpp](src/app.cpp), [overlay.cpp](src/overlay.cpp) |
 | Device selection and capture | [device_info.cpp](src/device_info.cpp), [video_capture.cpp](src/video_capture.cpp) |
 | Display and audio | [renderer.cpp](src/renderer.cpp), [audio_passthrough.cpp](src/audio_passthrough.cpp) |
-| Restore and FSR 1 | [restorer.cpp](src/restorer.cpp), [upscaler.cpp](src/upscaler.cpp), [shaders](src/shaders), [build-time shader compiler](tools/compile_shaders/main.cpp) |
+| Restore, Unstretch and FSR 1 | [restorer.cpp](src/restorer.cpp), [unstretch.cpp](src/unstretch.cpp), [native_grid.cpp](src/native_grid.cpp), [upscaler.cpp](src/upscaler.cpp), [shaders](src/shaders), [build-time shader compiler](tools/compile_shaders/main.cpp) |
 | Frame timing and interpolation | [frame_gen_logic.cpp](src/frame_gen_logic.cpp), [frame_gen.cpp](src/frame_gen.cpp) |
 | Recording and screenshots | [frame_copy.cpp](src/frame_copy.cpp), [recorder.cpp](src/recorder.cpp), [screenshot.cpp](src/screenshot.cpp) |
 | Preferences and shortcuts | [settings.cpp](src/settings.cpp), [hotkeys.cpp](src/hotkeys.cpp) |

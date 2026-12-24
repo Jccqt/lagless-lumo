@@ -49,6 +49,7 @@ enum : UINT {
     kCmdSmoothPrecise,
     kCmdRestore,
     kCmdSmoothEven,
+    kCmdUnstretch,
     kCmdExpandDevice = 5000,  // open or close a list in the panel
     kCmdExpandFormat,
     kCmdExpandSound,
@@ -210,6 +211,7 @@ int App::Run() {
     renderer_.SetSmoothFluid(options_.smoothFluid);
     renderer_.SetSmoothPrecise(options_.smoothPrecise);
     renderer_.SetRestore(options_.restore);
+    renderer_.SetUnstretch(options_.unstretch);
 
     // Settings can also be opened from the window's system menu (Alt+Space).
     if (HMENU system = GetSystemMenu(hwnd_, FALSE)) {
@@ -835,6 +837,7 @@ void App::RenderLoop() {
             presentingHeld = false;
             if (smoothOn) smoothGpuMs_ = renderer_.SmoothGpuMs();
             if (renderer_.RestoreOn()) restoreGpuMs_ = renderer_.RestoreGpuMs();
+            if (renderer_.UnstretchOn()) unstretchGpuMs_ = renderer_.UnstretchGpuMs();
             if (pending) {
                 const double stages[kStageCount] = {
                     (taken - arrival) * toMs, (uploaded - taken) * toMs,
@@ -1054,6 +1057,8 @@ void App::BuildPanelRows() {
             }
             add(Kind::Toggle, L"Restore: sharper 720p games (undoes the Switch's stretch)", L"",
                 options_.restore, kCmdRestore);
+            add(Kind::Toggle, L"Unstretch: sharper Final Fantasy Resonance and similar", L"",
+                options_.unstretch, kCmdUnstretch);
             add(Kind::Toggle, L"Smooth mode: 30 fps games at 60 (adds about 17 ms)", L"",
                 options_.smooth, kCmdSmooth);
             add(Kind::Toggle, L"Smooth mode: fluid look (blends what it can't follow)", L"",
@@ -1532,6 +1537,14 @@ void App::HandleSettingsCommand(UINT command) {
         ShowToast(options_.restore ? L"Restore on: sharper 720p games. The log shows its GPU time."
                                    : L"Restore off.");
         WakeRenderThread();
+    } else if (command == kCmdUnstretch) {
+        options_.unstretch = saved_.unstretch = !options_.unstretch;
+        renderer_.SetUnstretch(options_.unstretch);
+        SaveSettings(saved_);
+        Log(L"Unstretch: %s.", options_.unstretch ? L"on" : L"off");
+        ShowToast(options_.unstretch ? L"Unstretch on: it needs a few seconds of play to measure the game."
+                                     : L"Unstretch off.");
+        WakeRenderThread();
     } else if (command == kCmdUpscalerOff) {
         SetUpscaler(UpscalerKind::Off);
     } else if (command == kCmdUpscalerFsr1) {
@@ -1577,6 +1590,7 @@ void App::HandleSettingsCommand(UINT command) {
         renderer_.SetSmoothFluid(options_.smoothFluid);
         renderer_.SetSmoothPrecise(options_.smoothPrecise);
         renderer_.SetRestore(options_.restore);
+        renderer_.SetUnstretch(options_.unstretch);
         Log(L"Settings reset to defaults.");
         RequestRestart();
     }
@@ -1801,6 +1815,16 @@ void App::LogDelay() {
             period == 3 ? L"720p game stretched by the console (tuned for this)"
                         : period ? L"stretched picture, not from 720p (general restore)"
                                  : L"no stretch found (general restore)");
+    }
+    if (renderer_.UnstretchOn()) {
+        const auto u = renderer_.TakeUnstretchFigures();
+        if (renderer_.UnstretchHeight() > 0) {
+            Log(L"Unstretch, last 10 s: GPU time %.2f ms a frame; the game drew %d to %d lines and "
+                L"changed size %d times; the size in use was right in %d of %d checks.",
+                unstretchGpuMs_.load(), u.least, u.most, u.changes, u.right, u.checks);
+        } else {
+            Log(L"Unstretch, last 10 s: no two stretches found, so the picture is left alone.");
+        }
     }
     if (s.frames == 0) return;
     const double n = static_cast<double>(s.frames);

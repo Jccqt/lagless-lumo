@@ -75,6 +75,12 @@ const Shader kShaders[] = {
     {"restore.hlsl", "Layer4PS", "ps_5_0"},
     {"restore.hlsl", "Layer5PS", "ps_5_0"},
     {"restore.hlsl", "OutputPS", "ps_5_0"},
+    // Unstretch
+    {"unstretch.hlsl", "RecoverAcrossPS", "ps_5_0"},
+    {"unstretch.hlsl", "RecoverDownPS", "ps_5_0"},
+    {"unstretch.hlsl", "LeftoverPS", "ps_5_0"},
+    {"unstretch.hlsl", "EnlargePS", "ps_5_0"},
+    {"unstretch.hlsl", "ComposePS", "ps_5_0"},
     // FSR 1
     {"fsr1.hlsl", "EasuPS", "ps_5_0"},
     {"fsr1.hlsl", "RcasPS", "ps_5_0"},

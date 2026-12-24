@@ -56,6 +56,7 @@ twice.
 | [Screenshot](#take-a-screenshot) | | P | Recording | |
 | [Upscaling](#upscaling) | Off | | Labs | `Upscaler` |
 | [Restore](#restore) | Off | | Labs | `Restore` |
+| [Unstretch](#unstretch) | Off | | Labs | `Unstretch` |
 | [Smooth mode](#smooth-mode) | Off | | Labs | `SmoothMode` |
 | [Smooth mode: fluid look](#smooth-mode-fluid-look) | Off (clean) | | Labs | `SmoothLook` |
 | [Smooth mode: precise motion](#smooth-mode-precise-motion) | On | | Labs | `SmoothMotion` |
@@ -314,6 +315,34 @@ it, and it works out where the console's stretch pattern lines up in your pictur
   (when the window is bigger than the video).
 - **Settings file:** `Restore=1`.
 - **Command line:** `--restore`.
+
+### Unstretch
+
+**What it does:** makes games like Final Fantasy Resonance look sharper. That game draws its world at
+a size that keeps changing, stretches it to 1728 × 972, then stretches that to 1080p. Each stretch
+blurs the picture. Unstretch measures both sizes while you play, works the small picture back out
+and enlarges it once, with the edge-aware filter from FSR 1.
+
+- **Default:** off. This is new, so compare it with the setting off.
+- **It needs a few seconds of play.** It measures a detailed scene twice before it starts, then
+  follows the game when the size changes. Final Fantasy Resonance can change it several times a second
+  while you move. Until Unstretch catches up, usually within a fifth of a second, the picture is a little
+  less sharp. Every 10 seconds the log says which sizes it saw and how often it was right.
+- **Screenshots and recordings don't show it.** They save the picture as it came from the console.
+- **Menus and text stay as they are** when the game draws them at full size on top.
+- **Other games:** when it doesn't find two stretches, it leaves the picture alone and looks
+  again less and less often, up to 12 seconds apart. A game that stretches once from 720p needs
+  [Restore](#restore) instead.
+- **It can't add detail the game never drew.** Smooth areas such as sky are left almost as they are, so
+  they don't gain grain.
+- **Up to 1080p only.** Bigger captures are left alone.
+- **Effect on delay:** no frames are held back. The measuring runs on the processor in the background.
+  The sharpening is graphics card work on each new frame, about 1.2 ms on a GTX 1660 Ti. The log shows how
+  long it takes on yours.
+- **Works with:** Smooth mode and FSR 1. With Restore also on, Unstretch goes first and Restore only
+  runs while Unstretch has found nothing.
+- **Settings file:** `Unstretch=1`.
+- **Command line:** `--unstretch`.
 
 ### Smooth mode
 

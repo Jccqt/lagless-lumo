@@ -109,7 +109,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         return 0;
     }
     if (options.selfTest) {
-        const int code = lumo::RunSelfTest();
+        const int code = lumo::RunSelfTest(options.selfTestGpu);
+        lumo::LogShutdown();
+        return code;
+    }
+
+    if (!options.pictureIn.empty()) {
+        const int code =
+            lumo::RunOnPicture(options.pictureIn, options.pictureOut, options.pictureRestore);
         lumo::LogShutdown();
         return code;
     }

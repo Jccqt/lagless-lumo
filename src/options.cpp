@@ -100,7 +100,13 @@ Options given here override them for this run only.
   --smooth-motion <m>     precise or blocks: precise also follows per-pixel motion where it checks out. Default precise.
   --smooth-timing <t>     steady or even: even also smooths games that don't hold a steady 30 fps. Default steady.
   --restore               Start with Restore on (undoes the console stretching a 720p game).
+  --unstretch             Start with Unstretch on (sharper games that stretch their picture twice).
   --self-test             Test the upscaler and Smooth mode on made-up pictures, then exit.
+  --self-test-gpu         The same on this PC's graphics card, with its timing.
+  --unstretch-picture <in.png> <out.png>
+                          Run Unstretch on a saved screenshot, then exit.
+  --restore-picture <in.png> <out.png>
+                          The same with Restore, to compare the two.
   --help                  Show this help.
 
 Keys (the defaults; change them in Settings > Hotkeys):
@@ -224,8 +230,21 @@ bool ParseOptions(Options& o, std::wstring& error) {
             }
         } else if (arg == L"--restore") {
             o.restore = true;
+        } else if (arg == L"--unstretch") {
+            o.unstretch = true;
+        } else if (arg == L"--unstretch-picture" || arg == L"--restore-picture") {
+            if (i + 2 < argc) {
+                o.pictureRestore = arg == L"--restore-picture";
+                o.pictureIn = argv[++i];
+                o.pictureOut = argv[++i];
+            } else {
+                error = arg + L" needs two file names";
+                ok = false;
+            }
         } else if (arg == L"--self-test") {
             o.selfTest = true;
+        } else if (arg == L"--self-test-gpu") {
+            o.selfTest = o.selfTestGpu = true;
         } else {
             error = std::wstring(L"Unknown option: ") + argv[i];
             ok = false;

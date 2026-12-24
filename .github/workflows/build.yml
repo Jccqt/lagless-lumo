@@ -33,7 +33,7 @@ jobs:
         shell: pwsh
         run: |
           $p = Start-Process -FilePath build/Release/LaglessLumo.exe -ArgumentList '--self-test' -Wait -PassThru -NoNewWindow
-          Get-Content build/Release/*.log -ErrorAction SilentlyContinue | Select-String 'Self-test|Shader|FSR|Smooth'
+          Get-Content build/Release/*.log -ErrorAction SilentlyContinue | Select-String 'Self-test|Shader|FSR|Smooth|Unstretch'
           if ($p.ExitCode -ne 0) { throw "LaglessLumo.exe --self-test exited with $($p.ExitCode)" }
 
       - name: Package

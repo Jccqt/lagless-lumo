@@ -225,6 +225,7 @@ bool Renderer::Init(HWND hwnd) {
     if (!CreateShaders() || !CreateTargets()) return false;
     frameGen_.Init(device_.Get(), context_.Get(), fullscreenVs_.Get(), linearSampler_.Get());
     restorer_.Init(device_.Get(), context_.Get(), fullscreenVs_.Get());
+    unstretcher_.Init(device_.Get(), context_.Get(), fullscreenVs_.Get(), linearSampler_.Get());
     upscalerPass_.Init(device_.Get(), context_.Get(), fullscreenVs_.Get(), linearSampler_.Get(),
                        copyPs_.Get());
     return true;
@@ -234,6 +235,8 @@ void Renderer::Shutdown() {
     ReleaseOverlay();
     frameGen_.Shutdown();
     restorer_.Shutdown();
+    stretchWatcher_.Stop();
+    unstretcher_.Shutdown();
     upscalerPass_.Shutdown();
     nv12ToRgbPs_.Reset();
     buttonSrv_.Reset();
@@ -344,6 +347,8 @@ bool Renderer::EnsureFrameTextures(const FrameFormat& format) {
     restored_.Reset();
     stretchTracker_.Reset();
     stretchPeriod_ = 0;
+    stretchWatcher_.Reset();
+    unstretchPlan_.reset();
     for (auto& slot : staging_) slot = StagingSlot{};
     nextStaging_ = 0;
     hasFrame_ = false;
@@ -542,6 +547,18 @@ bool Renderer::UploadFrame(const CapturedFrame& frame, LumaGrid* grid) {
     else buffer->Unlock();
 
     if (!ok) return false;
+
+    // Unstretch measures the sizes on another thread, from a frame handed
+    // over now and then. Bigger pictures are left alone: enhanced output
+    // stays within 1920x1080.
+    const bool unstretch = unstretch_.load() && !unstretcher_.Failed() && f.width <= 1920 &&
+                           f.height <= 1080;
+    if (unstretch) stretchWatcher_.Offer(frame.sample.Get(), f);
+    else if (unstretchWasOn_) stretchWatcher_.Reset();
+    unstretchWasOn_ = unstretch;
+    unstretchPlan_ = unstretch ? stretchWatcher_.Plan() : nullptr;
+    unstretchHeight_ = unstretchPlan_ ? unstretchPlan_->sizes.height : 0;
+
     rgbReady_ = false;
     if (f.subtype == MFVideoFormat_YUY2 || NeedsRgb()) ConvertToRgb();
     hasFrame_ = true;
@@ -627,6 +644,13 @@ void Renderer::ConvertToRgb() {
     context_->OMSetRenderTargets(0, nullptr, nullptr);
     rgbReady_ = true;
 
+    // A picture Unstretch has sharpened doesn't need Restore on top.
+    if (unstretchPlan_ && restoredRtv_ && !unstretcher_.Failed() &&
+        unstretcher_.Run(rgbSrv_.Get(), format_.width, format_.height, unstretchPlan_,
+                         restoredRtv_.Get())) {
+        context_->CopyResource(rgb_.Get(), restored_.Get());
+        return;
+    }
     if (restore_.load() && restoredRtv_ && !restorer_.Failed() &&
         restorer_.Run(rgbSrv_.Get(), format_.width, format_.height, stretchTracker_.Current(),
                       restoredRtv_.Get())) {
