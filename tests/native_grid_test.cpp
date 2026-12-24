@@ -308,6 +308,10 @@ void TestLive() {
     CHECK((finder.Update(dark) == StretchSizes{640, 720, 864, 972}));   // a dark moment
     CHECK((finder.Update(at684) == StretchSizes{608, 684, 864, 972}));
 
+    // A change too big for the first look, which only tries sizes nearby.
+    CHECK((finder.Update(game(560)) == StretchSizes{497, 560, 864, 972}));
+    CHECK((finder.Update(at684) == StretchSizes{608, 684, 864, 972}));
+
     // The width alone changed, as the finder sees it: it must not stay.
     finder.StartFrom({576, 684, 864, 972});
     CHECK((finder.Update(at684) == StretchSizes{608, 684, 864, 972}));

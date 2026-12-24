@@ -39,6 +39,15 @@ public:
     void Offer(IMFSample* sample, const FrameFormat& format);
     // The newest plan, or null while no two stretches are known.
     std::shared_ptr<const UnstretchPlan> Plan();
+
+    // What happened since the last call, for the log.
+    struct Figures {
+        int checks = 0;   // frames compared with the sizes in use
+        int right = 0;    // how many of them those sizes fitted
+        int changes = 0;  // times a new drawn size was found
+        int least = 0, most = 0;  // drawn heights, or 0
+    };
+    Figures TakeFigures();
     // Forgets everything, for a new video format or when turned off.
     void Reset();
     void Stop();
@@ -56,6 +65,7 @@ private:
     Microsoft::WRL::ComPtr<IMFSample> sample_;  // held only until its lines are copied
     FrameFormat format_;
     std::shared_ptr<const UnstretchPlan> plan_;
+    Figures figures_;
     std::atomic<long long> nextOffer_{0};  // milliseconds
 };
 

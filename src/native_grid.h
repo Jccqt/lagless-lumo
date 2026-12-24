@@ -40,7 +40,9 @@ struct GrayImage {
 // ends, as they do when a GPU draws a texture over the whole screen.
 class LineStretch {
 public:
-    LineStretch(int low, int high, StretchFilter filter);
+    // solvable: false skips the work only Recover needs, for a stretch that is
+    // just a step of another one.
+    LineStretch(int low, int high, StretchFilter filter, bool solvable = true);
     // Two stretches in a row, inner first. inner must end at outer's low size.
     // A larger lambda gives a slightly softer result with less grain.
     LineStretch(const LineStretch& inner, const LineStretch& outer, double lambda = kExactLambda);
@@ -146,6 +148,8 @@ public:
     const StretchSizes& Current() const { return current_; }
     // Whether the last Update looked for a first size and found none.
     bool FoundNothing() const { return foundNothing_; }
+    // Whether the sizes in use fit the last frame that had enough detail.
+    bool Fits() const { return current_.Known() && misses_ == 0; }
     // Whether a size in between is known, so that looking again is quick.
     bool HasHint() const { return midHint_ > 0; }
     // Carries on from sizes known already. For tests and tools.

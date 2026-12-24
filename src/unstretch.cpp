@@ -19,7 +19,8 @@ using Microsoft::WRL::ComPtr;
 // How long to wait after a measurement. Looking for the first find is much
 // more work than following it. A search that finds nothing doubles the wait
 // for the next one, so other games don't keep the processor busy.
-constexpr long long kFollowMs = 100;
+constexpr long long kFollowMs = 50;
+constexpr long long kMovingMs = 15;  // right after a change, when the next is often near
 constexpr long long kSearchMs = 1000;
 constexpr long long kLongestSearchMs = 12000;
 
@@ -71,6 +72,13 @@ void StretchWatcher::Offer(IMFSample* sample, const FrameFormat& format) {
 std::shared_ptr<const UnstretchPlan> StretchWatcher::Plan() {
     std::lock_guard<std::mutex> lock(mutex_);
     return plan_;
+}
+
+StretchWatcher::Figures StretchWatcher::TakeFigures() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const Figures figures = figures_;
+    figures_ = {};
+    return figures;
 }
 
 void StretchWatcher::Reset() {
@@ -135,7 +143,7 @@ void StretchWatcher::Work() {
         busy_ = false;
         if (restart_ || stop_) continue;  // that was for an earlier picture
         if (!finder.FoundNothing()) {
-            nextOffer_ = NowMs() + kFollowMs;
+            nextOffer_ = NowMs() + (found && before.Known() ? kMovingMs : kFollowMs);
             searchMs = kSearchMs;
             nextSearch = 0;
         } else {
@@ -147,13 +155,24 @@ void StretchWatcher::Work() {
             // sharp again soon after a long menu.
             nextOffer_ = finder.HasHint() ? NowMs() + kSearchMs : nextSearch;
         }
+        if (before.Known()) {
+            ++figures_.checks;
+            if (now == before && finder.Fits()) ++figures_.right;
+            if (found) ++figures_.changes;
+        }
+        if (now.Known()) {
+            figures_.least = figures_.least ? std::min(figures_.least, now.height) : now.height;
+            figures_.most = std::max(figures_.most, now.height);
+        }
         if (found) {
             plan_ = std::move(plan);
         } else if (!now.Known() && plan_) {
             plan_.reset();
             lost = true;
         }
-        if (!found && !lost) continue;
+        // A game can change its size several times a second. Those go in the
+        // figures; only a first find and a loss get a line of their own.
+        if (!lost && (!found || before.Known())) continue;
         // The render thread takes the lock too, and writing a file can be slow.
         const int width = lines.width, height = lines.height;
         lock.unlock();

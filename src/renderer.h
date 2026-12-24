@@ -75,6 +75,7 @@ public:
     double UnstretchGpuMs() { return unstretcher_.RecentGpuMs(); }
     // The height the game draws at, or 0 while Unstretch has found none. Any thread.
     int UnstretchHeight() const { return unstretchHeight_.load(); }
+    StretchWatcher::Figures TakeUnstretchFigures() { return stretchWatcher_.TakeFigures(); }
     void SetUpscaler(UpscalerKind kind) { upscaler_ = static_cast<int>(kind); }
     UpscalerKind GetUpscaler() const { return static_cast<UpscalerKind>(upscaler_.load()); }
 

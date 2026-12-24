@@ -1817,10 +1817,11 @@ void App::LogDelay() {
                                  : L"no stretch found (general restore)");
     }
     if (renderer_.UnstretchOn()) {
-        const int drawn = renderer_.UnstretchHeight();
-        if (drawn > 0) {
-            Log(L"Unstretch, last 10 s: GPU time %.2f ms a frame; the game draws %d lines now.",
-                unstretchGpuMs_.load(), drawn);
+        const auto u = renderer_.TakeUnstretchFigures();
+        if (renderer_.UnstretchHeight() > 0) {
+            Log(L"Unstretch, last 10 s: GPU time %.2f ms a frame; the game drew %d to %d lines and "
+                L"changed size %d times; the size in use was right in %d of %d checks.",
+                unstretchGpuMs_.load(), u.least, u.most, u.changes, u.right, u.checks);
         } else {
             Log(L"Unstretch, last 10 s: no two stretches found, so the picture is left alone.");
         }

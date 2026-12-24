@@ -44,6 +44,9 @@ constexpr double kPairScore = 1.4;
 constexpr double kPairShare = 0.25;
 constexpr double kPairScoreToTrust = 2.0;
 constexpr double kPairErrorToTrust = 0.7;
+// The drawn size is at most this share of the size in between. Real ones
+// reach 0.80. Closer ones gain little, and a live find at 0.94 looked wrong.
+constexpr double kInnerClosest = 0.90;
 constexpr int kSteps[] = {5, 9, 14, 20, 27};  // how far away the compared sizes are
 
 // Live: a size already in use needs less proof to stay than a new one needs
@@ -58,6 +61,7 @@ constexpr double kKeepWidthDip = 1.1;
 // on, and how often a scan that finds nothing is followed by a full one.
 constexpr size_t kQuickLines = 12;
 constexpr size_t kQuickTries = 4;
+constexpr int kNearLines = 80;  // most changes are smaller than this, so look here first
 constexpr int kMissesPerFullScan = 4;
 
 double Cubic(double x, double b, double c) {
@@ -322,7 +326,8 @@ public:
 
     // Quicker still, for following a game that changes its size: the sizes
     // are first tried on a few busy lines, and the best confirmed on all.
-    Pair Follow(int mid) const {
+    // last: the drawn height so far, or 0. Sizes near it are tried first.
+    Pair Follow(int mid, int last) const {
         const double shape = static_cast<double>(across_.Length()) / down_.Length();
         const int midWidth = static_cast<int>(std::lround(mid * shape));
         const std::vector<size_t> piecesDown = Explained(down_, mid);
@@ -331,30 +336,41 @@ public:
         const AxisProbe quick = down_.Busiest(piecesDown, kQuickLines);
         std::vector<size_t> all(quick.Pieces());
         for (size_t i = 0; i < all.size(); ++i) all[i] = i;
-        const int from = mid / 2, to = mid * 975 / 1000;
-        std::vector<double> errors;
-        for (int low = from; low <= to; ++low) {
-            if (Cancelled()) return {};
-            errors.push_back(Error(quick, mid, low, all));
-        }
-        for (int near : Tops(Dips(errors), from, kQuickTries)) {
-            // On every line, the best size can be the one beside it.
-            int height = 0;
-            double error = 1e9;
-            for (int low = near - 1; low <= near + 1; ++low) {
-                const double e = Error(down_, mid, low, piecesDown);
-                if (e >= error) continue;
-                error = e;
-                height = low;
+        const int least = mid / 2, most = mid * 975 / 1000;
+        std::vector<double> known(static_cast<size_t>(most - least + 1), -1.0);
+        std::vector<int> tried;
+        for (const bool nearby : {true, false}) {
+            if (nearby && last <= 0) continue;
+            const int from = nearby ? std::clamp(last - kNearLines, least, most) : least;
+            const int to = nearby ? std::clamp(last + kNearLines, least, most) : most;
+            std::vector<double> errors;
+            for (int low = from; low <= to; ++low) {
+                if (Cancelled()) return {};
+                double& e = known[static_cast<size_t>(low - least)];
+                if (e < 0.0) e = Error(quick, mid, low, all);
+                errors.push_back(e);
             }
-            if (Cancelled() || height > mid * 94 / 100) continue;
-            const double dip = InnerDip(down_, mid, height, error, 1.0, piecesDown);
-            if (dip < kPairWeakestDip) continue;
-            Pair pair = Measure(mid, midWidth, height, error, dip, shape, piecesAcross, piecesDown);
-            if (!pair.Found()) continue;
-            pair.piecesAcross = piecesAcross;
-            pair.piecesDown = piecesDown;
-            return pair;
+            for (int near : Tops(Dips(errors), from, kQuickTries)) {
+                if (std::find(tried.begin(), tried.end(), near) != tried.end()) continue;
+                tried.push_back(near);
+                // On every line, the best size can be the one beside it.
+                int height = 0;
+                double error = 1e9;
+                for (int low = near - 1; low <= near + 1; ++low) {
+                    const double e = Error(down_, mid, low, piecesDown);
+                    if (e >= error) continue;
+                    error = e;
+                    height = low;
+                }
+                if (Cancelled() || height > mid * kInnerClosest) continue;
+                const double dip = InnerDip(down_, mid, height, error, 1.0, piecesDown);
+                if (dip < kPairWeakestDip) continue;
+                Pair pair = Measure(mid, midWidth, height, error, dip, shape, piecesAcross, piecesDown);
+                if (!pair.Found()) continue;
+                pair.piecesAcross = piecesAcross;
+                pair.piecesDown = piecesDown;
+                return pair;
+            }
         }
         return {};
     }
@@ -382,11 +398,11 @@ public:
 
     static double Error(const AxisProbe& axis, int mid, int low, const std::vector<size_t>& pieces,
                         StretchFilter inner, StretchFilter outer) {
-        const LineStretch first(low, mid, inner);
         // At full size there is no second stretch.
+        const bool once = mid == axis.Length();
+        const LineStretch first(low, mid, inner, once);
         const std::vector<double> all = axis.PieceErrors(
-            mid == axis.Length() ? first : LineStretch(first, LineStretch(mid, axis.Length(), outer)),
-            false);
+            once ? first : LineStretch(first, LineStretch(mid, axis.Length(), outer, false)), false);
         std::vector<double> kept;
         kept.reserve(pieces.size());
         for (size_t piece : pieces) kept.push_back(all[piece]);
@@ -458,7 +474,7 @@ private:
         const std::vector<double> dips = Dips(errors);
         std::vector<Pair> pairs;
         for (int height : Tops(dips, from, kInnerTries)) {
-            if (height > mid * 94 / 100) continue;
+            if (height > mid * kInnerClosest) continue;
             pairs.push_back(Measure(mid, midWidth, height, errors[height - from], dips[height - from],
                                     shape, piecesAcross, piecesDown));
         }
@@ -574,9 +590,10 @@ const char* GridVerdictName(GridVerdict verdict) {
     return "?";
 }
 
-LineStretch::LineStretch(int low, int high, StretchFilter filter)
+LineStretch::LineStretch(int low, int high, StretchFilter filter, bool solvable)
     : low_(low), high_(high), taps_(2 * Reach(filter)), first_(high),
-      weights_(static_cast<size_t>(high) * taps_), factor_(static_cast<size_t>(low) * taps_) {
+      weights_(static_cast<size_t>(high) * taps_),
+      factor_(solvable ? static_cast<size_t>(low) * taps_ : 0) {
     const int reach = Reach(filter);
     for (int i = 0; i < high_; ++i) {
         const double centre = (i + 0.5) * low_ / high_ - 0.5;
@@ -591,7 +608,7 @@ LineStretch::LineStretch(int low, int high, StretchFilter filter)
         }
         for (int k = 0; k < taps_; ++k) w[k] /= total;
     }
-    Factor(kLambda);
+    if (solvable) Factor(kLambda);
 }
 
 LineStretch::LineStretch(const LineStretch& inner, const LineStretch& outer, double lambda)
@@ -821,7 +838,7 @@ const StretchSizes& LiveStretchFinder::Update(const StretchLines& lines, bool ev
             misses_ = 0;
             return current_;
         }
-        PairSearch::Pair pair = search.Follow(current_.midHeight);
+        PairSearch::Pair pair = search.Follow(current_.midHeight, current_.height);
         if (!pair.Found() && misses_ % kMissesPerFullScan == kMissesPerFullScan - 1) {
             pair = search.BestFor(current_.midHeight);
         }
@@ -836,7 +853,7 @@ const StretchSizes& LiveStretchFinder::Update(const StretchLines& lines, bool ev
     // A size in between counts once it holds in a second frame. It is kept
     // after letting go, so coming back from a menu is quick.
     if (midHint_ > 0) {
-        PairSearch::Pair pair = search.Follow(midHint_);
+        PairSearch::Pair pair = search.Follow(midHint_, 0);
         if (!pair.Found() && everything) pair = search.BestFor(midHint_);
         if (pair.Found()) {
             current_ = sizes(pair);
