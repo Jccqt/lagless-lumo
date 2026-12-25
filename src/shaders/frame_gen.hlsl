@@ -74,6 +74,8 @@ RWTexture2D<float4> costOut2 : register(u7);
 static const float kErrLevels = 16.0;      // a 4x4 area whose best guess misses by more is marked
 static const float kGate = 0.20;           // more than this share marked: show the real frame
 static const float kStillLevels = 2.0;     // unchanged pixel: copy it exactly
+static const float kStillColour = 6.0;     // ... and no colour channel may differ by more
+static const int kStillAround = 6;         // ... and this many of the 3x3 around it are unchanged too
 static const float kHistoryStill = 4.0;    // "still" for the HUD history
 static const float kHistoryFrames = 6.0;   // still this many real frames in a row: treat as HUD
 static const float kSpread = 12.0;         // ComposePS: how far a block's guess reaches, in pixels
@@ -402,6 +404,26 @@ float4 PreciseAt(float2 pos) {
     return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
 }
 
+// Whether a pixel looks the same in both real frames.
+bool Unchanged(int2 p) {
+    p = clamp(p, int2(0, 0), srcSize - 1);
+    const float3 d = (prevRgb.Load(int3(p, 0)).rgb - curRgb.Load(int3(p, 0)).rgb) * 255.0;
+    return abs(Luma(d)) < kStillLevels && max(abs(d.r), max(abs(d.g), abs(d.b))) < kStillColour;
+}
+
+// A pixel is still when it and most pixels around it are unchanged. In moving
+// text and edges, single pixels match by chance: copying those leaves specks.
+bool IsStill(int2 p) {
+    if (!Unchanged(p)) return false;
+    int same = 0;
+    [unroll] for (int y = -1; y <= 1; ++y) {
+        [unroll] for (int x = -1; x <= 1; ++x) {
+            same += Unchanged(p + int2(x, y)) ? 1 : 0;
+        }
+    }
+    return same >= kStillAround;
+}
+
 struct VsOut {
     float4 pos : SV_Position;
     float2 uv : TEXCOORD0;
@@ -421,11 +443,7 @@ float4 ComposePS(VsOut i) : SV_Target {
 
     // Still pixels, and HUD pixels that have been still for a while, come
     // straight from the newer frame, so text and icons stay crisp.
-    const float3 a0 = prevRgb.Load(int3(ip, 0)).rgb;
-    if (abs(Luma(a0) - Luma(b0)) * 255.0 < kStillLevels ||
-        histIn.Load(int3(ip, 0)) >= kHistoryFrames) {
-        return float4(b0, 1.0);
-    }
+    if (histIn.Load(int3(ip, 0)) >= kHistoryFrames || IsStill(ip)) return float4(b0, 1.0);
 
     // The half-size pixel holding this one decides which 9 guesses to use,
     // so the scores in the cost textures match them.

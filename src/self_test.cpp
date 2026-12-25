@@ -289,6 +289,69 @@ void TestSmoothMode(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Ve
     gen.Shutdown();
 }
 
+// Moving detail: in a busy moving picture, many pixels have the same
+// brightness in both real frames by chance. They must still move with the
+// rest, not be copied from the newer frame, which leaves specks.
+void TestSpecks(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11VertexShader* vs,
+                ID3D11SamplerState* sampler, int dx, int dy) {
+    Note(L"Smooth mode, busy picture moving %d, %d pixels:", dx, dy);
+    const auto busy = [](int shiftX, int shiftY) {
+        std::vector<uint8_t> rgba(static_cast<size_t>(kWidth) * kHeight * 4, 255);
+        for (int y = 0; y < static_cast<int>(kHeight); ++y) {
+            for (int x = 0; x < static_cast<int>(kWidth); ++x) {
+                const int sx = x - shiftX, sy = y - shiftY;
+                uint8_t* p = &rgba[(static_cast<size_t>(y) * kWidth + x) * 4];
+                for (int c = 0; c < 3; ++c) {
+                    p[c] = static_cast<uint8_t>(SceneValue(sx, sy, c) / 2 +
+                                                Hash((sx + 4096) / 5, (sy + 4096) / 5, c + 9) * 120.0);
+                }
+            }
+        }
+        return rgba;
+    };
+    const auto a = busy(0, 0), b = busy(dx, dy), expected = busy(dx / 2, dy / 2);
+    ComPtr<ID3D11Texture2D> texA, texB;
+    ComPtr<ID3D11ShaderResourceView> srvA, srvB;
+    if (!MakeRgb(device, a, kWidth, kHeight, texA, srvA) ||
+        !MakeRgb(device, b, kWidth, kHeight, texB, srvB)) {
+        Expect(false, L"Smooth mode: make test pictures");
+        return;
+    }
+    FrameGenerator gen;
+    gen.Init(device, context, vs, sampler);
+    gen.OnNewFrame(texA.Get(), srvA.Get(), kWidth, kHeight, false);
+    if (!gen.OnNewFrame(texB.Get(), srvB.Get(), kWidth, kHeight, true)) {
+        Expect(false, L"Smooth mode: an in-between frame is drawn");
+        return;
+    }
+    ComPtr<ID3D11Resource> mid;
+    gen.InBetweenSrv()->GetResource(&mid);
+    const auto got = ReadBack(device, context, mid.Get(), kWidth, kHeight);
+    gen.Shutdown();
+    if (got.empty()) {
+        Expect(false, L"Smooth mode: read the in-between frame back");
+        return;
+    }
+
+    // Pixels that match by chance, though the true halfway picture differs.
+    const auto luma = [](const uint8_t* p) { return 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]; };
+    const auto apart = [](const uint8_t* p, const uint8_t* q) {
+        return std::max({std::abs(p[0] - q[0]), std::abs(p[1] - q[1]), std::abs(p[2] - q[2])});
+    };
+    int chance = 0, specks = 0;
+    for (UINT y = 40; y + 40 < kHeight; ++y) {
+        for (UINT x = 40; x + 40 < kWidth; ++x) {
+            const size_t i = (static_cast<size_t>(y) * kWidth + x) * 4;
+            if (std::abs(luma(&a[i]) - luma(&b[i])) >= 1.9 || apart(&expected[i], &b[i]) <= 40) continue;
+            ++chance;
+            if (apart(&got[i], &expected[i]) > 40) ++specks;
+        }
+    }
+    Note(L"Smooth mode: %d pixels match by chance, %d of them are specks.", chance, specks);
+    Expect(chance > 500, L"Smooth mode: the busy picture has pixels that match by chance");
+    Expect(specks * 10 < chance, L"Smooth mode: pixels that match by chance don't become specks");
+}
+
 // A small object moves its own way while the camera pans. Around it, each
 // pixel must match either the true halfway picture or the newer real one
 // (where Smooth mode wasn't sure and showed the real frame): no ghost, no
@@ -955,6 +1018,8 @@ int RunSelfTest(bool onGpu) {
     TestSmoothMode(device.Get(), context.Get(), vs.Get(), sampler.Get(), 40, -16, false);
     TestSmoothMode(device.Get(), context.Get(), vs.Get(), sampler.Get(), 96, 24, false);
     TestSmoothMode(device.Get(), context.Get(), vs.Get(), sampler.Get(), 40, -16, false, false);
+    TestSpecks(device.Get(), context.Get(), vs.Get(), sampler.Get(), 8, 0);
+    TestSpecks(device.Get(), context.Get(), vs.Get(), sampler.Get(), -12, 6);
     for (bool fluid : {false, true}) {
         for (const auto& m : {std::array<int, 3>{16, 0, 4}, std::array<int, 3>{-12, 10, -6}}) {
             const double blocks = TestSmallObject(device.Get(), context.Get(), vs.Get(),
