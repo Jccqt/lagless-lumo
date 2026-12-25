@@ -23,6 +23,18 @@ def side_only(s):
     return finish(s, mix * (1 - m) + m * (s["older"] + s["newer"]) / 2)
 
 
+def half(s):
+    """No network: the older and newer picture, both moved, half and half everywhere."""
+    return finish(s, (s["older"] + s["newer"]) / 2)
+
+
+def agreeing(s, level=12):
+    """No network: half and half where the two moved pictures show the same thing, the soft blend elsewhere."""
+    apart = F.avg_pool2d(F.pad(bright((s["older"] - s["newer"]).abs()), (2,) * 4, mode="replicate"), 5, 1) * 255
+    k = torch.exp(-apart / level)
+    return finish(s, k * (s["older"] + s["newer"]) / 2 + (1 - k) * s["blend"])
+
+
 def steps(p):
     """How strong the edges are at each pixel."""
     b = F.pad(bright(p), (0, 1, 0, 1), mode="replicate")
@@ -36,6 +48,8 @@ def main():
     a.add_argument("--film", default="")
     a.add_argument("--part", type=float, nargs=2, default=(420, 580))
     a.add_argument("--count", type=int, default=6)
+    a.add_argument("--seed", type=int, default=12, help="which game scenes to make")
+    a.add_argument("--backwards", action="store_true", help="swap the older and newer picture: a fair model gains as much")
     a.add_argument("--out", required=True)
     a.add_argument("--device", default="cpu")
     o = a.parse_args()
@@ -43,11 +57,13 @@ def main():
     nets = saved(o.model, o.device)
     name = next(iter(nets))
     ways = {"newer real picture": lambda s: s["real"], "clean look": today, "fluid look": fluid,
-            "moved half and half": side_only, **nets}
+            "moved in marked places": side_only, "moved everywhere": half, "moved where they agree": agreeing, **nets}
     if o.film:
         source, triples = "film", data.film(o.film, *o.part, o.count, 11)
     else:
-        source, triples = "game scenes", data.scenes(os.path.join(o.pictures, "final-fantasy-resonance"), o.count, 12, o.device)
+        source, triples = "game scenes", data.scenes(os.path.join(o.pictures, "final-fantasy-resonance"), o.count, o.seed, o.device)
+    if o.backwards:
+        source, triples = source + " backwards", ((c, b, a) for a, b, c in triples)
     with torch.no_grad():
         items, skipped = prepare(triples, o.device, True)
         print(f"{source}: {len(items)} pictures, {skipped} left out")
