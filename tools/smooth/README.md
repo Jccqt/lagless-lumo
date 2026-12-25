@@ -79,6 +79,9 @@ In the clean look, the 3x3 colour rule cut the specks from 3,689 to 1,901. On th
 in the fluid look. The HUD history, which protects text that stays still for six real frames, is not part of this test,
 so the harm to still text in the app should be smaller. That is not verified.
 
+The app's own shaders (WARP, clean look) on eight pairs made by sliding the approved screenshots, before and after the
+fix: 2,964 to 601 specks per million pixels, still text wrong 2.37% to 2.53%, 31.81 to 34.56 dB.
+
 **Next:** train again. `today.py` now has the fixed rule, and the table also shows the fluid look. The model is only
 worth building into the app if it clearly beats the fluid look, in the numbers and in the pictures.
 
