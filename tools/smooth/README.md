@@ -15,6 +15,7 @@ what the real pictures hold, and before training it does exactly what the rules 
 - `compare.py` and `shaders.cs` compare that copy with the app's own shaders.
 - `judge.py` compares a trained model with both looks Smooth mode has.
 - `still.py` tests safer rules for pixels that count as still.
+- `front.py` tests what happens just ahead of a moving character when the camera stands still.
 - `check.py` tests all of it on pictures with known answers. GitHub runs it on every push that changes this folder.
 
 **To train:** open the [notebook on Google Colab](https://colab.research.google.com/github/Jccqt/lagless-lumo/blob/main/tools/smooth/colab.ipynb),
@@ -81,6 +82,36 @@ so the harm to still text in the app should be smaller. That is not verified.
 
 The app's own shaders (WARP, clean look) on eight pairs made by sliding the approved screenshots, before and after the
 fix: 2,964 to 601 specks per million pixels, still text wrong 2.37% to 2.53%, 31.81 to 34.56 dB.
+
+**With the specks fixed, the same model does better.** `judge.py` again, on six pictures from each source
+([GitHub run](https://github.com/Jccqt/lagless-lumo/actions/runs/51785019661)). The model was not trained again:
+
+| | Game scenes | Film |
+| --- | ---: | ---: |
+| Clean look | 23.35 dB | 21.47 dB |
+| Fluid look | 31.33 dB | 33.88 dB |
+| `c16-l2-mix`, trained before the fix | 33.64 dB | 37.95 dB |
+
+**A second bug: characters shown twice when the camera stands still, now fixed.** To protect HUD text, Smooth mode also
+copied every pixel that was still for six real pictures. The background just ahead of a walking character was still
+too, so the character's front edge jumped to its new place while the rest moved halfway. Now a long-still pixel that
+just changed is copied only if its new content did not come from somewhere nearby in the older picture. `front.py` on
+eight game scenes that played no part in choosing the rule
+([GitHub run](https://github.com/Jccqt/lagless-lumo/actions/runs/51790400597)):
+
+| Look and rule | Front edge wrong | Text that just changed shows a double | Picture |
+| --- | ---: | ---: | ---: |
+| Clean, before | 49.7% | 0.1% | 27.61 dB |
+| **Clean, now** | 36.3% | 0.2% | 28.10 dB |
+| Fluid, before | 49.7% | 2.7% | 28.96 dB |
+| **Fluid, now** | 27.3% | 7.5% | 30.85 dB |
+| Fluid, never copy a changed pixel | 22.8% | 52.4% | 31.23 dB |
+
+The app's own shader (WARP, a made-up character walking 12 pixels a frame) went from 58.2 to 37.7 levels off at the
+front edge in the clean look, and to 11.7 in the fluid look. The clean look gains less because it shows the newer picture
+where no guess fits. Some front edges keep a few small wrong pieces. In the fluid look, a little more of the text that
+just changed doubles for one picture. The time on a graphics card is not measured. Training is not affected:
+`today.py` leaves the HUD history out.
 
 **Next:** train again. `today.py` now has the fixed rule, and the table also shows the fluid look. The model is only
 worth building into the app if it clearly beats the fluid look, in the numbers and in the pictures.

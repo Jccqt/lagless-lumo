@@ -421,6 +421,131 @@ double TestSmallObject(ID3D11Device* device, ID3D11DeviceContext* context, ID3D1
     return err;
 }
 
+// A character walks over a background that has been still for a while. The
+// background just ahead of it was still long enough to count as HUD, but in
+// the halfway picture the character must not have arrived there yet. Two
+// pieces of HUD check the reason for that rule: still text with a little
+// capture noise stays exact, and text that changes all at once shows the old
+// or the new text, never a see-through double.
+void TestFrontEdge(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11VertexShader* vs,
+                   ID3D11SamplerState* sampler, int step, bool fluid) {
+    Note(L"Smooth mode (%s look), a character walking %d pixels per frame, still camera:",
+         fluid ? L"fluid" : L"clean", step);
+    constexpr int kWide = 48, kTall = 96, kTop = 150, kFrames = 10;
+    constexpr int kStillX = 420, kNewX = 520, kTextY = 40, kTextW = 72, kTextH = 24;
+    const int start = step > 0 ? 120 : 460;
+    const auto letters = [](int x, int y, int text) {
+        return Hash(x / 4 + 50 + text * 100, y / 6 + 50, 20) > 0.5 ? 245 : 20;
+    };
+    // The picture with the character at `left`. The noise is at most 3
+    // levels, which still counts as unchanged for the HUD history.
+    const auto picture = [&](int left, int noise, int newText) {
+        auto rgba = Scene(0, 0);
+        for (int y = 0; y < static_cast<int>(kHeight); ++y) {
+            for (int x = 0; x < static_cast<int>(kWidth); ++x) {
+                uint8_t* p = &rgba[(static_cast<size_t>(y) * kWidth + x) * 4];
+                if (x >= left && x < left + kWide && y >= kTop && y < kTop + kTall) {
+                    const int v = SceneValue((x - left) * 2 + 900, y * 2 + 300, 0);
+                    p[0] = static_cast<uint8_t>(110 + v / 2);
+                    p[1] = static_cast<uint8_t>(v / 3);
+                    p[2] = static_cast<uint8_t>(v / 4);
+                }
+                // The changing text sits on a flat panel, as in a dialogue box.
+                if (x >= kNewX - 24 && x < kNewX + kTextW + 24 && y >= kTextY - 24 && y < kTextY + kTextH + 24) {
+                    p[0] = 170;
+                    p[1] = p[2] = 235;
+                }
+                if (y < kTextY || y >= kTextY + kTextH) continue;
+                if (x >= kStillX && x < kStillX + kTextW) {
+                    const int add = noise ? static_cast<int>(Hash(x + 7, y + 7, 30 + noise) * 3.99) : 0;
+                    p[0] = p[1] = p[2] = static_cast<uint8_t>(letters(x - kStillX, y - kTextY, 0) + add);
+                } else if (x >= kNewX && x < kNewX + kTextW) {
+                    p[0] = p[1] = p[2] = static_cast<uint8_t>(letters(x - kNewX, y - kTextY, newText));
+                }
+            }
+        }
+        return rgba;
+    };
+
+    FrameGenerator gen;
+    gen.Init(device, context, vs, sampler);
+    gen.SetFluid(fluid);
+    std::vector<uint8_t> older, newer;
+    ComPtr<ID3D11Texture2D> tex;
+    ComPtr<ID3D11ShaderResourceView> srv;
+    bool drew = false;
+    for (int i = 0; i < kFrames; ++i) {
+        const bool last = i == kFrames - 1;
+        older = newer;
+        newer = picture(start + i * step, i + 1, last ? 2 : 1);
+        tex.Reset();
+        srv.Reset();
+        if (!MakeRgb(device, newer, kWidth, kHeight, tex, srv)) {
+            Expect(false, L"Smooth mode: make test pictures");
+            return;
+        }
+        drew = gen.OnNewFrame(tex.Get(), srv.Get(), kWidth, kHeight, last);
+    }
+    std::vector<uint8_t> got;
+    if (drew) {
+        ComPtr<ID3D11Resource> mid;
+        gen.InBetweenSrv()->GetResource(&mid);
+        got = ReadBack(device, context, mid.Get(), kWidth, kHeight);
+    }
+    gen.Shutdown();
+    if (got.empty()) {
+        Expect(false, L"Smooth mode: an in-between frame is drawn and read back");
+        return;
+    }
+
+    const int before = start + (kFrames - 2) * step, middle = before + step / 2;
+    const auto expected = picture(middle, 0, 2);
+    const auto apart = [](const uint8_t* p, const uint8_t* q) {
+        return std::max({std::abs(p[0] - q[0]), std::abs(p[1] - q[1]), std::abs(p[2] - q[2])});
+    };
+    // The strips the character's front and back edges cross between the two
+    // real frames, without the corners.
+    const int reach = std::abs(step);
+    const auto strip = [&](const std::vector<uint8_t>& pic, bool front) {
+        const int x0 = front == (step > 0) ? std::min(before, before + step) + kWide
+                                           : std::min(before, before + step);
+        double sum = 0.0;
+        for (int y = kTop + 8; y < kTop + kTall - 8; ++y) {
+            for (int x = x0; x < x0 + reach; ++x) {
+                const size_t i = (static_cast<size_t>(y) * kWidth + x) * 4;
+                sum += apart(&pic[i], &expected[i]);
+            }
+        }
+        return sum / (static_cast<double>(reach) * (kTall - 16));
+    };
+    const double front = strip(got, true), back = strip(got, false);
+    Note(L"Smooth mode: the front edge is %.1f levels from the halfway picture, the back edge %.1f "
+         L"(the newer real frame: %.1f and %.1f).", front, back, strip(newer, true),
+         strip(newer, false));
+
+    int moved = 0, doubled = 0;
+    for (int y = kTextY; y < kTextY + kTextH; ++y) {
+        for (int x = 0; x < kTextW; ++x) {
+            size_t i = (static_cast<size_t>(y) * kWidth + kStillX + x) * 4;
+            moved += apart(&got[i], &newer[i]) > 0;
+            i += static_cast<size_t>(kNewX - kStillX) * 4;
+            doubled += std::min(apart(&got[i], &older[i]), apart(&got[i], &newer[i])) > 40;
+        }
+    }
+    Note(L"Smooth mode: %d of %d still text pixels differ; %d changed text pixels show a double.",
+         moved, kTextW * kTextH, doubled);
+    // Copying the newer real frame there, as Smooth mode once did, scores 1.
+    // The clean look still shows that frame where no guess fits, so it gains less.
+    const double share = front / strip(newer, true);
+    Expect(share < (fluid ? 0.5 : 0.95),
+           L"Smooth mode: a character's front edge isn't simply the newer real frame's");
+    Expect(moved == 0, L"Smooth mode: long-still text with a little noise stays exact");
+    // The fluid look blends what it can't follow, so a few letters that match
+    // the old text by chance can double for one frame.
+    Expect(doubled <= (fluid ? kTextW * kTextH / 10 : 0),
+           L"Smooth mode: text that just changed isn't a see-through double");
+}
+
 // Bilinear stretch of an RGBA picture, pixel centres lined up the usual way
 // (like the Switch's scaler).
 std::vector<uint8_t> StretchRgba(const std::vector<uint8_t>& src, int sw, int sh, int dw, int dh) {
@@ -1021,6 +1146,8 @@ int RunSelfTest(bool onGpu) {
     TestSpecks(device.Get(), context.Get(), vs.Get(), sampler.Get(), 8, 0);
     TestSpecks(device.Get(), context.Get(), vs.Get(), sampler.Get(), -12, 6);
     for (bool fluid : {false, true}) {
+        TestFrontEdge(device.Get(), context.Get(), vs.Get(), sampler.Get(), 12, fluid);
+        TestFrontEdge(device.Get(), context.Get(), vs.Get(), sampler.Get(), -20, fluid);
         for (const auto& m : {std::array<int, 3>{16, 0, 4}, std::array<int, 3>{-12, 10, -6}}) {
             const double blocks = TestSmallObject(device.Get(), context.Get(), vs.Get(),
                                                   sampler.Get(), m[0], m[1], m[2], fluid, false);

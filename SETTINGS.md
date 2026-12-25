@@ -369,8 +369,10 @@ between two real pictures, and shows a made-up picture halfway between them in t
   clean look (the default) shows that area from the newer real picture, so nothing ghosts and that
   area just moves at 30 fps. If most of the picture can't be followed (a fast turn, a cut), the
   whole in-between picture is the newer real one. Still pixels and a still HUD come straight from
-  the real picture. A pixel counts as still when it and most of the pixels around it keep the same
-  colour, so moving text and edges don't get specks from single pixels that match by chance.
+  the real picture, and so does most HUD text that just changed. A pixel counts as still when it and
+  most of the pixels around it keep the same colour, so moving text and edges don't get specks from
+  single pixels that match by chance. When a character walks over a background that was still, its
+  front edge moves with it wherever Smooth mode can follow the motion.
 - **What it can't fix:** it only has the finished picture, with no help from the game, so a
   character uncovering the background, fast spins and see-through effects can still look a little
   off for one frame. Feet, shadows and particles are the usual places.
@@ -386,8 +388,8 @@ between two real pictures, and shows a made-up picture halfway between them in t
 **What it does:** changes how Smooth mode shows what it can't follow. Off (the clean look): those
 areas show the newer real picture, so they never show a see-through double, but a fast character
 can move at 30 fps for a moment. On (the fluid look): those areas stay blended, which keeps motion
-smoother but can show a faint double image around fast characters, like other frame generation
-tools do.
+smoother but can show a faint double image around fast characters, or for a moment on text that just
+changed, like other frame generation tools do.
 
 - **Default:** off (clean).
 - **Change it when:** you'd rather have smoother motion and don't mind some ghosting.
