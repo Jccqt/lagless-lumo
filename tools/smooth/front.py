@@ -1,8 +1,8 @@
 """Tests what happens just ahead of a moving character when the camera stands still.
 
-The app copies pixels that were still for six real pictures from the newer one. That protects HUD text, but the
+The app copied every pixel that was still for six real pictures from the newer one. That protects HUD text, but the
 background just ahead of a character was still too. Every scene here also has text that stays, and text that
-changes in the newest picture.
+changes in the newest picture. "came from 24" is the rule the app uses now.
 
     python front.py --pictures ../../training/screenshots --out front
 """
@@ -64,11 +64,10 @@ def rules(s, long, changed, older, newer):
         "came from 16": unless(miss > 16),
         "came from 24": unless(miss > 24),
         "came from 32": unless(miss > 32),
-        "came from 40": unless(miss > 40),
     }
 
 
-SHOWN = ("still for six", "and still now", "came from 24", "came from 32", "came from 40")
+SHOWN = ("still for six", "and still now", "came from 16", "came from 24", "came from 32")
 put = lambda p, t: (p * (1 - t[1]) + t[0] * t[1]).round().to(torch.uint8)
 
 

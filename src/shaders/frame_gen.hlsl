@@ -20,8 +20,8 @@
 //    pixels share their guesses, so edges bend smoothly instead of breaking
 //    into pieces. In the "clean" look, marked areas show the newer real
 //    frame instead (they move at 30 fps there, but never ghost); in the
-//    "fluid" look they stay blended. Still pixels, and HUD pixels that have
-//    stayed still for a while (HistoryCS), come straight from the newer
+//    "fluid" look they stay blended. Still pixels, and HUD pixels (still for
+//    a while, see HistoryCS and IsHud), come straight from the newer
 //    frame. If too much is marked (a fast turn), the whole in-between frame
 //    is the newer real frame.
 //
