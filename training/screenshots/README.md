@@ -21,6 +21,7 @@ name is the date and time.
 
 - These are what the capture card saw, not sharp targets. Training also needs a sharper version of
   the same scene, or a [simulated stretch](../../ROADMAP.md#training-recipe).
-- No training and testing split has been chosen yet. Pictures used for training can't also
-  [judge the result](../../ROADMAP.md#training-sources), so record the split before the first run.
+- Pictures used for training can't also [judge the result](../../ROADMAP.md#training-sources). The
+  [detail model](../../tools/detail/README.md) trains on one folder and tests on the other. Record the split
+  for any other use before the first run.
 - The pictures belong to the games' publishers. The project's MIT license doesn't cover them.
