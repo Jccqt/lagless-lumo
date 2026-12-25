@@ -13,7 +13,7 @@ it was not trained on, within 2 ms of graphics card time for everything together
 - `real.py` runs trained models on real captures, to look at.
 - `speed.cs` times each design's work on this PC's graphics card (`dotnet run tools/detail/speed.cs`).
 - `colab.ipynb` runs the sweep on Google Colab:
-  [open it](https://colab.research.google.com/github/Jccqt/lagless-lumo/blob/feat/detail-model/tools/detail/colab.ipynb).
+  [open it](https://colab.research.google.com/github/Jccqt/lagless-lumo/blob/main/tools/detail/colab.ipynb).
 
 Needs Python with numpy, pillow and torch. All scores are simulated, on half-size pictures.
 
