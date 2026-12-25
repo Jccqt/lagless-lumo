@@ -65,6 +65,9 @@ jobs:
       - name: Judge
         working-directory: tools/smooth
         run: python judge.py --model models/c16-l2-mix.txt --pictures ../../training/screenshots ${{ matrix.source == 'film' && '--film /tmp/film.mp4' || '' }} --out /tmp/judged
+      - name: Which pixels are still
+        working-directory: tools/smooth
+        run: python still.py --pictures ../../training/screenshots ${{ matrix.source == 'film' && '--film /tmp/film.mp4' || '' }} --out /tmp/judged
       - uses: actions/upload-artifact@v4
         with:
           name: judged-${{ matrix.source }}
