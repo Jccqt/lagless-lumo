@@ -12,8 +12,10 @@ what the real pictures hold, and before training it does exactly what the rules 
 - `model.py` holds the network.
 - `train.py` trains several sizes and prints one table.
 - `astext.py` turns a trained model into text to copy out of the notebook, and back.
-- `compare.py` and `shaders.cs` compare that copy with the app's own shaders.
-- `judge.py` compares a trained model with both looks Smooth mode has.
+- `mix.hlsl` is the network as Direct3D 11 shaders. It goes after `src/shaders/frame_gen.hlsl`.
+- `compare.py` and `shaders.cs` compare `today.py` and the network with those shaders. With `--time`, `shaders.cs` times
+  them on a graphics card.
+- `judge.py` compares trained models with both looks Smooth mode has, and with rules that need no network.
 - `still.py` tests safer rules for pixels that count as still.
 - `front.py` tests what happens just ahead of a moving character when the camera stands still.
 - `check.py` tests all of it on pictures with known answers. GitHub runs it on every push that changes this folder.
@@ -113,10 +115,43 @@ where no guess fits. Some front edges keep a few small wrong pieces. In the flui
 just changed doubles for one picture. The time on a graphics card is not measured. Training is not affected:
 `today.py` leaves the HUD history out.
 
-**Next:** train again. `today.py` now has the fixed rule, and the table also shows the fluid look. The model is only
-worth building into the app if it clearly beats the fluid look, in the numbers and in the pictures.
+**The second training run, with the fixed rule** (Colab, 24 pictures from each source):
+
+| | Game scenes | Film |
+| --- | ---: | ---: |
+| Clean look | 22.44 dB | 29.16 dB |
+| Fluid look | 30.46 dB | 36.88 dB |
+| `c8-l2-mix` (2,116 numbers) | 32.12 dB | 38.96 dB |
+| **`c16-l2-mix`** (6,532 numbers) | 32.12 dB | 39.02 dB |
+
+The bar was set before this run: at least 1.5 dB over the fluid look on both, a gain in the hard places, no more specks
+or wrong still text, and cleaner pictures. `judge.py` on twelve pictures from each source, and again on twelve new game
+scenes and the same film pictures played backwards. `still.py` on eight pictures with still text on top
+([GitHub run](https://github.com/Jccqt/lagless-lumo/actions/runs/51797491878)):
+
+| | Game scenes | New scenes, backwards | Film | Film, backwards | Specks per million, scenes | Still text wrong, scenes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fluid look | 29.88 dB | 28.64 dB | 30.96 dB | 30.96 dB | 1,267 | 5.45% |
+| No network: moved pictures everywhere | 30.41 dB | 29.07 dB | 33.18 dB | 33.19 dB | 1,523 | 6.45% |
+| No network: middle one where not trusted | 30.97 dB | 29.86 dB | 33.06 dB | 33.07 dB | 1,496 | 5.96% |
+| **`c16-l2-mix-2`** | 31.91 dB | 30.30 dB | 33.29 dB | 33.35 dB | 1,204 | 4.72% |
+
+- **`c16-l2-mix-2` passes.** `c8-l2-mix-2` does not: on game scenes it had a few more specks (1,282) and more wrong
+  still text (5.69%) than the fluid look.
+- **On film, most of the gain needs no network.** Showing the two moved pictures half and half everywhere gets within 0.2 dB.
+  On game scenes the best free rules get about half of the gain, and they add specks.
+- **Training again changed little.** The first model, judged with the fixed rule, scores within 0.1 dB of the new one.
+- **In the pictures,** characters, hair, menu text and leaves are clearly cleaner than in the fluid look. Large moving
+  glows can get blocky patches that the fluid look does not have. On the new scenes, 2 of 12 pictures were worse, by up to 2.5 dB.
+
+**The network runs as shaders.** On three game scenes (WARP), `mix.hlsl` and PyTorch given the same clues made pictures at most
+0.28 levels apart ([GitHub run](https://github.com/Jccqt/lagless-lumo/actions/runs/51798179765)). Whole pictures, where the
+motion search also differs a little, matched at 40.8 to 55.4 dB, and scored within 0.4 dB of each other against the answer.
+
+**Next:** time it on the GTX 1660 Ti. All of Smooth mode has to stay within 4.0 ms, which leaves about 0.9 ms for the
+model. Only if it fits does it become a Labs option, off by default.
 
 ## Still open
 
 - Neither source is real captured gameplay at 60 fps, which the roadmap asks for before judging the result.
-- The time on a graphics card.
+- The time on a graphics card, for the model and for the two fixes.
