@@ -35,42 +35,46 @@ def text(lines, left):
     return turn(look), turn(place).float() / 255
 
 
-def arrived(s, older, newer):
-    """How well the newer picture around each pixel matches the older one, moved by the best nearby guess of at
-    least a pixel (levels). A character that walked there was somewhere else before. New text was not."""
+def arrived(s, older, newer, level=16):
+    """Compares the newer picture around each pixel with the older one, moved by each nearby guess of at least a
+    pixel. A character that walked there was somewhere else before. New text was not. Returns the smallest mean
+    miss of nine pixels, two apart, and how many of the nine match at best when the middle one does."""
     guesses = s["guesses"][0]
     gh, gw = guesses.shape[:2]
     y, x = spots(data.H, data.W, older)
     block = lambda g, n: torch.round((g.div(2, rounding_mode="floor") * 2 - 7) / 16).clamp(0, n - 1).long()
     ny, nx = block(y, gh), block(x, gw)
     a, b = bright(older)[0], bright(newer)[0]
-    best = torch.full((data.H, data.W), 1e9)
+    best, most = torch.full((data.H, data.W), 1e9), torch.zeros(data.H, data.W)
+    nine = lambda p: F.pad(p[None], (2,) * 4, mode="replicate").unfold(2, 5, 1).unfold(3, 5, 1)[0, 0, :, :, ::2, ::2]
     for k in range(9):
         v = guesses[(ny + k // 3 - 1).clamp(0, gh - 1), (nx + k % 3 - 1).clamp(0, gw - 1)]
-        off = (sample(a, x + 0.5 - v[..., 0], y + 0.5 - v[..., 1]) - b).abs()
-        # The mean of nine pixels, two apart.
-        off = F.pad(off[None], (2,) * 4, mode="replicate").unfold(2, 5, 1).unfold(3, 5, 1)[0, 0, :, :, ::2, ::2].mean((-1, -2)) * 255
-        best = torch.where((v ** 2).sum(-1) > 1, torch.minimum(best, off), best)
-    return best[None, None]
+        moves = (v ** 2).sum(-1) > 1
+        off = (sample(a, x + 0.5 - v[..., 0], y + 0.5 - v[..., 1]) - b).abs() * 255
+        same = (off < level).float()
+        best = torch.where(moves, torch.minimum(best, nine(off).mean((-1, -2))), best)
+        most = torch.where(moves, torch.maximum(most, nine(same).sum((-1, -2)) * same[0]), most)
+    return best[None, None], most[None, None]
 
 
 def rules(s, long, changed, older, newer):
     """Which pixels each rule copies from the newer real picture."""
-    fit = F.interpolate(s["fit"], scale_factor=4)  # how far off the best motion is, in levels
-    came = arrived(s, older, newer)
+    miss, match = arrived(s, older, newer)
+    _, close = arrived(s, older, newer, 8)
     unless = lambda copy: s["still"] | (long & (~changed | copy))
     return {
         "still for six": s["still"] | long,
         "and still now": unless(torch.zeros_like(long)),
-        "or no fit": unless(fit > 16),
-        "came from 6": unless(came > 6),
-        "came from 10": unless(came > 10),
-        "came from 16": unless(came > 16),
-        "came 10, fit": unless((came > 10) | (fit > 16)),
+        "came from 16": unless(miss > 16),
+        "came from 24": unless(miss > 24),
+        "4 of 9 match": unless(match < 4),
+        "5 of 9 match": unless(match < 5),
+        "6 of 9 match": unless(match < 6),
+        "5 of 9 close": unless(close < 5),
     }
 
 
-SHOWN = ("still for six", "and still now", "came from 6", "came from 10", "came 10, fit")
+SHOWN = ("still for six", "and still now", "came from 16", "5 of 9 match", "5 of 9 close")
 put = lambda p, t: (p * (1 - t[1]) + t[0] * t[1]).round().to(torch.uint8)
 
 
