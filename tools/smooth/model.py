@@ -1,7 +1,11 @@
 """The mixing model: decides, place by place, which picture Smooth mode should trust."""
+import os
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+
+from astext import read
 
 PICTURES = ("blend", "older", "newer", "real")
 CLUES = 9
@@ -45,6 +49,28 @@ def fluid(s):
     return today({**s, "marks": torch.zeros_like(s["marks"])})
 
 
+def rule(how):
+    """A look without a network. how gets the trust and the pictures, and returns the mix."""
+    def look(s):
+        half = (s["older"] + s["newer"]) / 2
+        return finish(s, how(larger(s["trust"]), s["blend"], half, s["older"], s["newer"]))
+    return look
+
+
+def middle(blend, older, newer):
+    """The middle one of the three, for each colour."""
+    return torch.maximum(torch.minimum(older, newer), torch.minimum(torch.maximum(older, newer), blend))
+
+
+RULES = {
+    "moved everywhere": rule(lambda trust, blend, half, older, newer: half),
+    "blend if no trust": rule(lambda trust, blend, half, older, newer: torch.lerp(blend, half, (trust * 4).clamp(0, 1))),
+    "at least half moved": rule(lambda trust, blend, half, older, newer: torch.lerp(blend, half, (1 + trust) / 2)),
+    "middle one": rule(lambda trust, blend, half, older, newer: middle(blend, older, newer)),
+    "middle if no trust": rule(lambda trust, blend, half, older, newer: torch.lerp(middle(blend, older, newer), half, trust)),
+}
+
+
 class Mix(nn.Module):
     """A few small layers at 1/4 size. They change how much each picture counts and,
     with moves, shift the older and newer one by up to 8 pixels. It can only show what
@@ -60,11 +86,16 @@ class Mix(nn.Module):
         nn.init.zeros_(self.last.weight)
         nn.init.zeros_(self.last.bias)
 
-    def forward(self, s):
-        f = F.relu(self.first(clues(s)))
+    def small(self, seen):
+        """The network itself, at 1/4 size: from clues to changes."""
+        f = F.relu(self.first(seen))
         for conv in self.mid:
             f = F.relu(conv(f)) + f
-        out = larger(self.last(f))
+        return self.last(f)
+
+    def forward(self, s, small=None):
+        """small: changes worked out elsewhere, to compare the app's shaders with this."""
+        out = larger(self.small(clues(s)) if small is None else small)
         pictures = [s[n] for n in PICTURES]
         if self.moves:
             _, _, h, w = out.shape
@@ -76,3 +107,15 @@ class Mix(nn.Module):
                 pictures[i] = F.grid_sample(pictures[i], grid, padding_mode="border", align_corners=False)
         k = torch.softmax(torch.log(shares(s) + 1e-3) + out[:, :4], 1)
         return finish(s, sum(k[:, i: i + 1] * p for i, p in enumerate(pictures)))
+
+
+def saved(paths, device="cpu"):
+    """file name -> trained model, for every text file with one model in it."""
+    out = {}
+    for path in paths:
+        with open(path, encoding="utf-8") as f:
+            (options, weights), = read(f.read()).values()
+        net = Mix(**options).to(device)
+        net.load_state_dict({k: torch.from_numpy(v) for k, v in weights.items()})
+        out[os.path.splitext(os.path.basename(path))[0]] = net
+    return out

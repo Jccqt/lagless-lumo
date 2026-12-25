@@ -30,10 +30,10 @@ jobs:
           python compare.py write pairs ../../training/screenshots
           if ($LASTEXITCODE) { exit 1 }
           foreach ($i in 0..2) {
-            dotnet run shaders.cs -- ../../src/shaders pairs/$i-older.rgba pairs/$i-newer.rgba pairs/$i-app.rgba 1920 1080
+            dotnet run shaders.cs -- ../../src/shaders pairs/$i-older.rgba pairs/$i-newer.rgba pairs/$i-app.rgba 1920 1080 models/c16-l2-mix-2.txt pairs/$i-mix.rgba
             if ($LASTEXITCODE) { exit 1 }
           }
-          python compare.py check pairs
+          python compare.py check pairs models/c16-l2-mix-2.txt
           if ($LASTEXITCODE) { exit 1 }
   judge:
     name: ${{ matrix.test }} on ${{ matrix.source }}
@@ -47,6 +47,10 @@ jobs:
         include:
           - test: front
             source: scenes
+          - test: backwards
+            source: scenes
+          - test: backwards
+            source: film
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -66,14 +70,14 @@ jobs:
           [ -f ~/film/film.zip ] || curl -sSfL -o ~/film/film.zip https://download.blender.org/demo/movies/BBB/bbb_sunflower_1080p_60fps_normal.mp4.zip
           unzip -p ~/film/film.zip "*.mp4" > /tmp/film.mp4
           which ffmpeg || (sudo apt-get update -q && sudo apt-get install -q -y ffmpeg)
-      - if: matrix.test == 'judge'
-        name: The trained model against both looks
+      - if: matrix.test == 'judge' || matrix.test == 'backwards'
+        name: The trained models against both looks
         working-directory: tools/smooth
-        run: python judge.py --model models/c16-l2-mix.txt --pictures ../../training/screenshots ${{ matrix.source == 'film' && '--film /tmp/film.mp4' || '' }} --out /tmp/judged
+        run: python judge.py --model models/c16-l2-mix-2.txt --count 12 ${{ matrix.test == 'backwards' && '--backwards --seed 300' || '' }} --pictures ../../training/screenshots ${{ matrix.source == 'film' && '--film /tmp/film.mp4' || '' }} --out /tmp/judged
       - if: matrix.test == 'still'
         name: Which pixels are still
         working-directory: tools/smooth
-        run: python still.py --pictures ../../training/screenshots ${{ matrix.source == 'film' && '--film /tmp/film.mp4' || '' }} --out /tmp/judged
+        run: python still.py --model models/c16-l2-mix-2.txt --pictures ../../training/screenshots ${{ matrix.source == 'film' && '--film /tmp/film.mp4' || '' }} --out /tmp/judged
       - if: matrix.test == 'front'
         name: The front edge of a moving character
         working-directory: tools/smooth
