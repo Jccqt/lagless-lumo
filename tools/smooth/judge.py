@@ -1,0 +1,103 @@
+"""Compares a trained model with both looks Smooth mode has today, and draws the hardest pieces side by side.
+
+    python judge.py --model models/c16-l2-mix.txt --pictures ../../training/screenshots --film film.mp4 --out judged
+"""
+import argparse
+import os
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+from PIL import Image
+
+import data
+from astext import read
+from model import PICTURES, Mix, bright, finish, shares, today
+from train import load, prepare
+
+
+def fluid(s):
+    """The fluid look: as today, but marked places keep the soft blend."""
+    return today({**s, "marks": torch.zeros_like(s["marks"])})
+
+
+def side_only(s):
+    """No network: marked places show the older and newer picture, both moved, half and half."""
+    k = shares({**s, "marks": torch.zeros_like(s["marks"])})
+    m = F.interpolate(s["marks"], scale_factor=4)
+    mix = sum(k[:, i: i + 1] * s[n] for i, n in enumerate(PICTURES))
+    return finish(s, mix * (1 - m) + m * (s["older"] + s["newer"]) / 2)
+
+
+def steps(p):
+    """How strong the edges are at each pixel."""
+    b = F.pad(bright(p), (0, 1, 0, 1), mode="replicate")
+    return (b[:, :, :-1, 1:] - b[:, :, :-1, :-1]).abs() + (b[:, :, 1:, :-1] - b[:, :, :-1, :-1]).abs()
+
+
+def main():
+    a = argparse.ArgumentParser()
+    a.add_argument("--model", required=True)
+    a.add_argument("--pictures", required=True)
+    a.add_argument("--film", default="")
+    a.add_argument("--part", type=float, nargs=2, default=(420, 580))
+    a.add_argument("--count", type=int, default=6)
+    a.add_argument("--out", required=True)
+    a.add_argument("--device", default="cpu")
+    o = a.parse_args()
+    os.makedirs(o.out, exist_ok=True)
+    with open(o.model, encoding="utf-8") as f:
+        (name, (options, weights)), = read(f.read()).items()
+    net = Mix(**options).to(o.device)
+    net.load_state_dict({k: torch.from_numpy(v) for k, v in weights.items()})
+    ways = {"newer real picture": lambda s: s["real"], "clean look": today, "fluid look": fluid,
+            "moved half and half": side_only, name: net}
+    if o.film:
+        source, triples = "film", data.film(o.film, *o.part, o.count, 11)
+    else:
+        source, triples = "game scenes", data.scenes(os.path.join(o.pictures, "final-fantasy-resonance"), o.count, 12, o.device)
+    with torch.no_grad():
+        items, skipped = prepare(triples, o.device, True)
+        print(f"{source}: {len(items)} pictures, {skipped} left out")
+        rows, sheet = {n: [] for n in ways}, []
+        for i in items:
+            s = load([i])
+            marked = (F.interpolate(s["marks"], scale_factor=4) > 0.1) & ~s["still"]
+            unsure = (F.interpolate(s["trust"], scale_factor=4) < 0.5) & ~marked & ~s["still"]
+            places = {"all": torch.ones_like(marked), "marked": marked, "unsure": unsure, "rest": ~marked & ~unsure & ~s["still"]}
+            shown = {n: way(s).clamp(0, 1) for n, way in ways.items()}
+            goal = steps(s["answer"])
+            for n, p in shown.items():
+                off = ((p - s["answer"]) ** 2).mean(1, keepdim=True)
+                rows[n].append([off[m].mean().item() if m.sum() > 2000 else np.nan for m in places.values()]
+                               + [(steps(p)[marked].mean() / goal[marked].mean()).item() if marked.sum() > 2000 else np.nan])
+            # The piece where the clean look is furthest off, then the piece where the model is.
+            for n in ("clean look", name):
+                worst = F.avg_pool2d(((shown[n] - s["answer"]) ** 2).mean(1, keepdim=True), (200, 260), (20, 20))[0, 0]
+                y, x = (v * 20 for v in divmod(int(worst.argmax()), worst.shape[1]))
+                sheet.append(torch.cat([p[0, :, y: y + 200, x: x + 260] for p in
+                                        (shown["clean look"], shown["fluid look"], shown[name], s["answer"])], 2))
+        print(f"{'dB in each kind of place':24}" + "".join(f"{p:>9}" for p in places) + "   edges in marked places")
+        for n, r in rows.items():
+            r = np.array(r, dtype=float)
+            db = [-10 * np.log10(np.nanmean(c)) for c in r[:, :-1].T]
+            print(f"{n:24}" + "".join(f"{v:9.2f}" for v in db) + f"   {np.nanmean(r[:, -1]):.2f} of the answer's")
+        print("share of the picture:", ", ".join(f"{p} {np.mean([w for w in q]):.1%}" for p, q in _share(items).items()))
+    big = torch.cat(sheet, 1).clamp(0, 1)
+    Image.fromarray((big * 255).round().byte().permute(1, 2, 0).cpu().numpy()).save(
+        os.path.join(o.out, source.replace(" ", "-") + ".png"))
+
+
+def _share(items):
+    out = {"marked": [], "unsure": [], "still": []}
+    for i in items:
+        s = load([i])
+        marked = (F.interpolate(s["marks"], scale_factor=4) > 0.1) & ~s["still"]
+        out["marked"].append(marked.float().mean().item())
+        out["unsure"].append(((F.interpolate(s["trust"], scale_factor=4) < 0.5) & ~marked & ~s["still"]).float().mean().item())
+        out["still"].append(s["still"].float().mean().item())
+    return out
+
+
+if __name__ == "__main__":
+    main()
