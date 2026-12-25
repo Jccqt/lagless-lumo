@@ -73,11 +73,11 @@ jobs:
       - if: matrix.test == 'judge' || matrix.test == 'backwards'
         name: The trained models against both looks
         working-directory: tools/smooth
-        run: python judge.py --model models/c16-l2-mix-2.txt models/c8-l2-mix-2.txt models/c16-l2-mix.txt --count 12 ${{ matrix.test == 'backwards' && '--backwards --seed 300' || '' }} --pictures ../../training/screenshots ${{ matrix.source == 'film' && '--film /tmp/film.mp4' || '' }} --out /tmp/judged
+        run: python judge.py --model models/c16-l2-mix-2.txt --count 12 ${{ matrix.test == 'backwards' && '--backwards --seed 300' || '' }} --pictures ../../training/screenshots ${{ matrix.source == 'film' && '--film /tmp/film.mp4' || '' }} --out /tmp/judged
       - if: matrix.test == 'still'
         name: Which pixels are still
         working-directory: tools/smooth
-        run: python still.py --model models/c16-l2-mix-2.txt models/c8-l2-mix-2.txt --pictures ../../training/screenshots ${{ matrix.source == 'film' && '--film /tmp/film.mp4' || '' }} --out /tmp/judged
+        run: python still.py --model models/c16-l2-mix-2.txt --pictures ../../training/screenshots ${{ matrix.source == 'film' && '--film /tmp/film.mp4' || '' }} --out /tmp/judged
       - if: matrix.test == 'front'
         name: The front edge of a moving character
         working-directory: tools/smooth

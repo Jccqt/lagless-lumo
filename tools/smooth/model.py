@@ -49,6 +49,28 @@ def fluid(s):
     return today({**s, "marks": torch.zeros_like(s["marks"])})
 
 
+def rule(how):
+    """A look without a network. how gets the trust and the pictures, and returns the mix."""
+    def look(s):
+        half = (s["older"] + s["newer"]) / 2
+        return finish(s, how(larger(s["trust"]), s["blend"], half, s["older"], s["newer"]))
+    return look
+
+
+def middle(blend, older, newer):
+    """The middle one of the three, for each colour."""
+    return torch.maximum(torch.minimum(older, newer), torch.minimum(torch.maximum(older, newer), blend))
+
+
+RULES = {
+    "moved everywhere": rule(lambda trust, blend, half, older, newer: half),
+    "blend if no trust": rule(lambda trust, blend, half, older, newer: torch.lerp(blend, half, (trust * 4).clamp(0, 1))),
+    "at least half moved": rule(lambda trust, blend, half, older, newer: torch.lerp(blend, half, (1 + trust) / 2)),
+    "middle one": rule(lambda trust, blend, half, older, newer: middle(blend, older, newer)),
+    "middle if no trust": rule(lambda trust, blend, half, older, newer: torch.lerp(middle(blend, older, newer), half, trust)),
+}
+
+
 class Mix(nn.Module):
     """A few small layers at 1/4 size. They change how much each picture counts and,
     with moves, shift the older and newer one by up to 8 pixels. It can only show what

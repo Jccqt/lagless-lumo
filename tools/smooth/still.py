@@ -15,7 +15,7 @@ import torch.nn.functional as F
 from PIL import Image, ImageDraw, ImageFont
 
 import data
-from model import bright, fluid, saved, today
+from model import RULES, bright, fluid, saved, today
 from train import load, prepare
 
 LINES = ("HP 4821 / 5000   MP 312", "Attack   Magic   Items   Defend", "Go to Olderion, the aquapolis", "x3   12:45   Lv 27")
@@ -56,7 +56,7 @@ def rules(older, newer, s):
 
 def main():
     a = argparse.ArgumentParser()
-    a.add_argument("--model", nargs="+", default=["models/c16-l2-mix.txt"], help="tested with the first and today's rule")
+    a.add_argument("--model", nargs="+", default=["models/c16-l2-mix.txt"], help="tested with today's rule only")
     a.add_argument("--pictures", required=True)
     a.add_argument("--film", default="")
     a.add_argument("--part", type=float, nargs=2, default=(420, 540))
@@ -66,6 +66,7 @@ def main():
     os.makedirs(o.out, exist_ok=True)
     nets = saved(o.model)
     name = next(iter(nets))
+    nets.update(RULES)
     look, place = label()
     triples = data.film(o.film, *o.part, o.count, 11) if o.film else data.scenes(
         os.path.join(o.pictures, "final-fantasy-resonance"), o.count, 12, "cpu")
@@ -85,7 +86,7 @@ def main():
             shown = {}
             for look_name, way in (("clean", today), ("fluid", fluid), *nets.items()):
                 for rule, still in chosen.items():
-                    if look_name in nets and rule not in ("brightness only", "today"):
+                    if look_name in nets and rule != "today":
                         continue
                     p = way({**s, "still": still > 0.5}).clamp(0, 1)
                     shown[look_name, rule] = p
@@ -101,12 +102,12 @@ def main():
             most = F.avg_pool2d((wrong[name] & ~wrong["fluid"]).float(), (200, 260), (20, 20))[0, 0]
             y, x = (v * 20 for v in divmod(int(most.argmax()), most.shape[1]))
             sheet.append(torch.cat([p[0, :, y: y + 200, x: x + 260] for p in (
-                shown["clean", "today"], shown["fluid", "today"], *(shown[n, "today"] for n in nets), s["answer"])], 2))
+                shown["clean", "today"], shown["fluid", "today"], *(shown[n, "today"] for n in (name, "moved everywhere", "middle one")), s["answer"])], 2))
     print(f"{'film' if o.film else 'game scenes'}: {used} pictures with still text on top")
-    print(f"{'look':16}{'rule':20}{'specks per million':>20}{'still text wrong':>18}{'beside text wrong':>19}{'dB':>8}")
+    print(f"{'look':20}{'rule':20}{'specks per million':>20}{'still text wrong':>18}{'beside text wrong':>19}{'dB':>8}")
     for (name, rule), r in rows.items():
         r = np.mean(r, 0)
-        print(f"{name:16}{rule:20}{r[0]:20.0f}{r[1]:18.2%}{r[2]:19.2%}{-10 * np.log10(r[3]):8.2f}")
+        print(f"{name:20}{rule:20}{r[0]:20.0f}{r[1]:18.2%}{r[2]:19.2%}{-10 * np.log10(r[3]):8.2f}")
     Image.fromarray((torch.cat(sheet, 1) * 255).round().byte().permute(1, 2, 0).numpy()).save(os.path.join(o.out, "still.png"))
 
 

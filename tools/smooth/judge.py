@@ -11,28 +11,11 @@ import torch.nn.functional as F
 from PIL import Image
 
 import data
-from model import PICTURES, bright, finish, fluid, saved, shares, today
+from model import RULES, bright, fluid, saved, today
 from train import load, prepare
 
 
-def side_only(s):
-    """No network: marked places show the older and newer picture, both moved, half and half."""
-    k = shares({**s, "marks": torch.zeros_like(s["marks"])})
-    m = F.interpolate(s["marks"], scale_factor=4)
-    mix = sum(k[:, i: i + 1] * s[n] for i, n in enumerate(PICTURES))
-    return finish(s, mix * (1 - m) + m * (s["older"] + s["newer"]) / 2)
-
-
-def half(s):
-    """No network: the older and newer picture, both moved, half and half everywhere."""
-    return finish(s, (s["older"] + s["newer"]) / 2)
-
-
-def agreeing(s, level=12):
-    """No network: half and half where the two moved pictures show the same thing, the soft blend elsewhere."""
-    apart = F.avg_pool2d(F.pad(bright((s["older"] - s["newer"]).abs()), (2,) * 4, mode="replicate"), 5, 1) * 255
-    k = torch.exp(-apart / level)
-    return finish(s, k * (s["older"] + s["newer"]) / 2 + (1 - k) * s["blend"])
+DRAWN = ("moved everywhere", "middle one")
 
 
 def steps(p):
@@ -57,7 +40,7 @@ def main():
     nets = saved(o.model, o.device)
     name = next(iter(nets))
     ways = {"newer real picture": lambda s: s["real"], "clean look": today, "fluid look": fluid,
-            "moved in marked places": side_only, "moved everywhere": half, "moved where they agree": agreeing, **nets}
+            **RULES, **nets}
     if o.film:
         source, triples = "film", data.film(o.film, *o.part, o.count, 11)
     else:
@@ -85,17 +68,17 @@ def main():
             for worst in (*miss.values(), miss[name] - miss["fluid look"]):
                 y, x = (v * 20 for v in divmod(int(worst.argmax()), worst.shape[1]))
                 sheet.append(torch.cat([p[0, :, y: y + 200, x: x + 260] for p in
-                                        (shown["clean look"], shown["fluid look"], *(shown[n] for n in nets), s["answer"])], 2))
+                                        (shown["clean look"], shown["fluid look"], *(shown[n] for n in DRAWN), *(shown[n] for n in nets), s["answer"])], 2))
         print(f"{'dB in each kind of place':24}" + "".join(f"{p:>9}" for p in places) + "   edges in marked places")
         for n, r in rows.items():
             r = np.array(r, dtype=float)
             db = [-10 * np.log10(np.nanmean(c)) for c in r[:, :-1].T]
             print(f"{n:24}" + "".join(f"{v:9.2f}" for v in db) + f"   {np.nanmean(r[:, -1]):.2f} of the answer's")
-        for n in nets:
+        for n in (*RULES, *nets):
             gain = [10 * np.log10(f[0] / m[0]) for f, m in zip(rows["fluid look"], rows[n]) if f[0] and m[0]]
             print(f"{n} against the fluid look, picture by picture: better on {sum(g > 0 for g in gain)} of {len(gain)}, "
                   f"{min(gain):+.2f} to {max(gain):+.2f} dB, average {np.mean(gain):+.2f}")
-        print("columns in the picture: clean look, fluid look,", ", ".join(nets), "and the answer")
+        print("columns in the picture: clean look, fluid look,", ", ".join((*DRAWN, *nets)), "and the answer")
         print("share of the picture:", ", ".join(f"{p} {np.mean([w for w in q]):.1%}" for p, q in _share(items).items()))
     big = torch.cat(sheet, 1).clamp(0, 1)
     Image.fromarray((big * 255).round().byte().permute(1, 2, 0).cpu().numpy()).save(
