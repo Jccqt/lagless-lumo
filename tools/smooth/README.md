@@ -15,6 +15,7 @@ what the real pictures hold, and before training it does exactly what the rules 
 - `compare.py` and `shaders.cs` compare that copy with the app's own shaders.
 - `judge.py` compares a trained model with both looks Smooth mode has.
 - `still.py` tests safer rules for pixels that count as still.
+- `front.py` tests what happens just ahead of a moving character when the camera stands still.
 - `check.py` tests all of it on pictures with known answers. GitHub runs it on every push that changes this folder.
 
 **To train:** open the [notebook on Google Colab](https://colab.research.google.com/github/Jccqt/lagless-lumo/blob/main/tools/smooth/colab.ipynb),
@@ -81,6 +82,15 @@ so the harm to still text in the app should be smaller. That is not verified.
 
 The app's own shaders (WARP, clean look) on eight pairs made by sliding the approved screenshots, before and after the
 fix: 2,964 to 601 specks per million pixels, still text wrong 2.37% to 2.53%, 31.81 to 34.56 dB.
+
+**With the specks fixed, the same model does better.** `judge.py` again, on six pictures from each source
+([GitHub run](https://github.com/Jccqt/lagless-lumo/actions/runs/51785019661)). The model was not trained again:
+
+| | Game scenes | Film |
+| --- | ---: | ---: |
+| Clean look | 23.35 dB | 21.47 dB |
+| Fluid look | 31.33 dB | 33.88 dB |
+| `c16-l2-mix`, trained before the fix | 33.64 dB | 37.95 dB |
 
 **Next:** train again. `today.py` now has the fixed rule, and the table also shows the fluid look. The model is only
 worth building into the app if it clearly beats the fluid look, in the numbers and in the pictures.

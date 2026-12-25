@@ -36,13 +36,17 @@ jobs:
           python compare.py check pairs
           if ($LASTEXITCODE) { exit 1 }
   judge:
-    name: The trained model on ${{ matrix.source }}
+    name: ${{ matrix.test }} on ${{ matrix.source }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
+        test: [judge, still]
         source: [scenes, film]
+        include:
+          - test: front
+            source: scenes
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -62,18 +66,20 @@ jobs:
           [ -f ~/film/film.zip ] || curl -sSfL -o ~/film/film.zip https://download.blender.org/demo/movies/BBB/bbb_sunflower_1080p_60fps_normal.mp4.zip
           unzip -p ~/film/film.zip "*.mp4" > /tmp/film.mp4
           which ffmpeg || (sudo apt-get update -q && sudo apt-get install -q -y ffmpeg)
-      - name: Judge
+      - if: matrix.test == 'judge'
+        name: The trained model against both looks
         working-directory: tools/smooth
         run: python judge.py --model models/c16-l2-mix.txt --pictures ../../training/screenshots ${{ matrix.source == 'film' && '--film /tmp/film.mp4' || '' }} --out /tmp/judged
-      - name: Which pixels are still
+      - if: matrix.test == 'still'
+        name: Which pixels are still
         working-directory: tools/smooth
         run: python still.py --pictures ../../training/screenshots ${{ matrix.source == 'film' && '--film /tmp/film.mp4' || '' }} --out /tmp/judged
-      - if: matrix.source == 'scenes'
+      - if: matrix.test == 'front'
         name: The front edge of a moving character
         working-directory: tools/smooth
         run: python front.py --pictures ../../training/screenshots --out /tmp/judged
       - uses: actions/upload-artifact@v4
         with:
-          name: judged-${{ matrix.source }}
+          name: ${{ matrix.test }}-${{ matrix.source }}
           path: /tmp/judged
           retention-days: 14

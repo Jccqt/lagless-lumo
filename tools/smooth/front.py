@@ -34,16 +34,27 @@ def text(lines, left):
     return turn(look), turn(place).float() / 255
 
 
-def rules(s, long, changed):
-    """Which pixels each rule copies from the newer real picture."""
-    trust = F.interpolate(s["trust"], scale_factor=4)
+def rules(s, long, changed, moved):
+    """Which pixels each rule copies from the newer real picture. moved: the picture without any copying."""
     marks = F.interpolate(s["marks"], scale_factor=4)
+    wide = lambda p: F.interpolate(p, scale_factor=4)
+    fit = s["fit"]
+    near = F.max_pool2d(fit, 3, 1, 1)
+    # Halfway between the two real pixels at the same place: something changed there without moving.
+    a, b = s["older_real"], s["real"]
+    gap = (a - b).abs().amax(1, keepdim=True)
+    place = lambda k: (moved - (a + b) / 2).abs().amax(1, keepdim=True) < k * gap
+    unless = lambda copy: s["still"] | (long & (~changed | copy))
     return {
         "still for six": s["still"] | long,
-        "and still now": s["still"] | (long & ~changed),
-        "or not trusted": s["still"] | (long & ~(changed & (trust > 0.5))),
-        "or marked": s["still"] | (long & ~(changed & (marks < 0.5))),
-        "no history": s["still"],
+        "and still now": unless(torch.zeros_like(long)),
+        "or marked": unless(marks >= 0.5),
+        "or no fit 16": unless(wide(near) > 16),
+        "or no fit 8": unless(wide(near) > 8),
+        "or no fit here": unless(wide(fit) > 16),
+        "or in place 0.2": unless(place(0.2)),
+        "or in place 0.35": unless(place(0.35)),
+        "or both": unless(place(0.2) | (wide(near) > 16)),
     }
 
 
@@ -74,6 +85,7 @@ def main():
             used += 1
             s = load(items)
             older, newer = older.float()[None] / 255, newer.float()[None] / 255
+            s["older_real"] = older
             still_text = kept[1][None] > 0.5
             new_text = torch.maximum(before[1], after[1])[None] > 0.5
             near = F.max_pool2d(torch.maximum(kept[1][None], new_text.float()), 9, 1, 4) > 0
@@ -81,7 +93,8 @@ def main():
             back = ~long & changed & ~near
             shown = {}
             for look, way in (("clean", today), ("fluid", fluid)):
-                for rule, copy in rules(s, long, changed).items():
+                moved = way({**s, "still": torch.zeros_like(long)}).clamp(0, 1)
+                for rule, copy in rules(s, long, changed, moved).items():
                     p = shown[look, rule] = way({**s, "still": copy}).clamp(0, 1)
                     off = (p - s["answer"]).abs().amax(1, keepdim=True) * 255
                     double = torch.minimum((p - older).abs().amax(1, keepdim=True), (p - newer).abs().amax(1, keepdim=True)) * 255
@@ -96,7 +109,7 @@ def main():
             places = [[v * 20 for v in divmod(int(most.argmax()), most.shape[1])]] + ([(80, 1010)] if used < 3 else [])
             for y, x in places:
                 for look in ("clean", "fluid"):
-                    pieces = [shown[look, n] for n in ("still for six", "and still now", "or not trusted", "or marked")]
+                    pieces = [shown[look, n] for n in ("still for six", "and still now", "or no fit 16", "or in place 0.2", "or both")]
                     sheet.append(torch.cat([p[0, :, y: y + 200, x: x + 260] for p in (older, *pieces, s["answer"], newer)], 2))
     print(f"game scenes with a still camera: {used} pictures")
     print(f"{'look':7}{'rule':17}{'front edge dB':>14}{'front wrong':>13}{'back wrong':>12}{'still text wrong':>18}{'new text double':>17}{'whole dB':>10}")
@@ -105,7 +118,7 @@ def main():
         db = lambda e: -10 * np.log10(e)
         print(f"{look:7}{rule:17}{db(r[0]):14.2f}{r[1]:13.1%}{r[2]:12.1%}{r[3]:18.2%}{r[4]:17.1%}{db(r[5]):10.2f}")
     print(f"front edges cover {r[6]:.2%} of the picture")
-    print("columns in front.png: older, still for six, and still now, or not trusted, or marked, answer, newer. Rows: clean, fluid")
+    print("columns in front.png: older, still for six, and still now, or no fit 16, or in place 0.2, or both, answer, newer. Rows: clean, fluid")
     Image.fromarray((torch.cat(sheet, 1) * 255).round().byte().permute(1, 2, 0).numpy()).save(os.path.join(o.out, "front.png"))
 
 
