@@ -1,0 +1,75 @@
+name: Smooth model check
+
+on:
+  push:
+    paths: ["tools/smooth/**", "src/shaders/frame_gen.hlsl", "src/shaders/motion.hlsl", ".github/workflows/smooth-judge.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  copy:
+    name: today.py against the app's shaders
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - run: |
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q numpy pillow
+      - name: Compare
+        shell: pwsh
+        working-directory: tools/smooth
+        run: |
+          python compare.py write pairs ../../training/screenshots
+          if ($LASTEXITCODE) { exit 1 }
+          foreach ($i in 0..2) {
+            dotnet run shaders.cs -- ../../src/shaders pairs/$i-older.rgba pairs/$i-newer.rgba pairs/$i-app.rgba 1920 1080
+            if ($LASTEXITCODE) { exit 1 }
+          }
+          python compare.py check pairs
+          if ($LASTEXITCODE) { exit 1 }
+  judge:
+    name: The trained model on ${{ matrix.source }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        source: [scenes, film]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: |
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q numpy pillow
+      - if: matrix.source == 'film'
+        uses: actions/cache@v4
+        with:
+          path: ~/film
+          key: bbb-sunflower-1080p60
+      - if: matrix.source == 'film'
+        run: |
+          mkdir -p ~/film
+          [ -f ~/film/film.zip ] || curl -sSfL -o ~/film/film.zip https://download.blender.org/demo/movies/BBB/bbb_sunflower_1080p_60fps_normal.mp4.zip
+          unzip -p ~/film/film.zip "*.mp4" > /tmp/film.mp4
+          which ffmpeg || (sudo apt-get update -q && sudo apt-get install -q -y ffmpeg)
+      - name: Judge
+        working-directory: tools/smooth
+        run: python judge.py --model models/c16-l2-mix.txt --pictures ../../training/screenshots ${{ matrix.source == 'film' && '--film /tmp/film.mp4' || '' }} --out /tmp/judged
+      - name: Which pixels are still
+        working-directory: tools/smooth
+        run: python still.py --pictures ../../training/screenshots ${{ matrix.source == 'film' && '--film /tmp/film.mp4' || '' }} --out /tmp/judged
+      - uses: actions/upload-artifact@v4
+        with:
+          name: judged-${{ matrix.source }}
+          path: /tmp/judged
+          retention-days: 14

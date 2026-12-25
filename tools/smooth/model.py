@@ -1,0 +1,78 @@
+"""The mixing model: decides, place by place, which picture Smooth mode should trust."""
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+PICTURES = ("blend", "older", "newer", "real")
+CLUES = 9
+
+
+def bright(p):
+    return p[:, :1] * 0.2126 + p[:, 1:2] * 0.7152 + p[:, 2:3] * 0.0722
+
+
+def clues(s):
+    """What the model looks at, at 1/4 size. s holds batches of today.smooth's results."""
+    small = lambda name: F.avg_pool2d(bright(s[name]), 4)
+    blend, older, newer, real = (small(n) for n in PICTURES)
+    apart = F.avg_pool2d(bright((s["older"] - s["newer"]).abs()), 4)
+    return torch.cat([blend - 0.5, older - blend, newer - blend, real - blend, s["before"] - blend,
+                      apart, s["trust"], s["marks"], (s["fit"] / 64).clamp(0, 2)], 1)
+
+
+def larger(p):
+    return F.interpolate(p, scale_factor=4, mode="bilinear", align_corners=False)
+
+
+def shares(s):
+    """How much today's Smooth mode takes from each of the four pictures."""
+    trust, marks = larger(s["trust"]), F.interpolate(s["marks"], scale_factor=4)
+    left = 1 - marks
+    return torch.cat([(1 - trust) * left, trust * left / 2, trust * left / 2, marks], 1)
+
+
+def finish(s, picture):
+    return torch.where(s["still"], s["real"], picture)
+
+
+def today(s):
+    k = shares(s)
+    return finish(s, sum(k[:, i: i + 1] * s[n] for i, n in enumerate(PICTURES)))
+
+
+def fluid(s):
+    """The fluid look: as today, but marked places keep the soft blend."""
+    return today({**s, "marks": torch.zeros_like(s["marks"])})
+
+
+class Mix(nn.Module):
+    """A few small layers at 1/4 size. They change how much each picture counts and,
+    with moves, shift the older and newer one by up to 8 pixels. It can only show what
+    the real pictures hold, and before training it does what the app does today."""
+
+    def __init__(self, channels=16, layers=2, moves=True):
+        super().__init__()
+        conv = lambda a, b: nn.Conv2d(a, b, 3, padding=1, padding_mode="replicate")
+        self.moves = moves
+        self.first = conv(CLUES, channels)
+        self.mid = nn.ModuleList(conv(channels, channels) for _ in range(layers))
+        self.last = conv(channels, 8 if moves else 4)
+        nn.init.zeros_(self.last.weight)
+        nn.init.zeros_(self.last.bias)
+
+    def forward(self, s):
+        f = F.relu(self.first(clues(s)))
+        for conv in self.mid:
+            f = F.relu(conv(f)) + f
+        out = larger(self.last(f))
+        pictures = [s[n] for n in PICTURES]
+        if self.moves:
+            _, _, h, w = out.shape
+            y, x = torch.meshgrid(torch.arange(h, device=out.device) + 0.5, torch.arange(w, device=out.device) + 0.5,
+                                  indexing="ij")
+            shift = 8 * torch.tanh(out[:, 4:] / 8)
+            for i, d in ((1, shift[:, :2]), (2, shift[:, 2:])):
+                grid = torch.stack([2 * (x + d[:, 0]) / w - 1, 2 * (y + d[:, 1]) / h - 1], -1)
+                pictures[i] = F.grid_sample(pictures[i], grid, padding_mode="border", align_corners=False)
+        k = torch.softmax(torch.log(shares(s) + 1e-3) + out[:, :4], 1)
+        return finish(s, sum(k[:, i: i + 1] * p for i, p in enumerate(pictures)))

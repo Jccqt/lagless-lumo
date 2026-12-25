@@ -1,0 +1,34 @@
+name: Smooth training check
+
+on:
+  push:
+    paths: ["tools/smooth/**", ".github/workflows/smooth-training.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Training scripts (no graphics card)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Tools
+        run: |
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q numpy pillow
+          which ffmpeg || (sudo apt-get update -q && sudo apt-get install -q -y ffmpeg)
+      - name: Known answers
+        working-directory: tools/smooth
+        run: python check.py ../../training/screenshots
+      - name: A tiny run from start to finish
+        working-directory: tools/smooth
+        run: |
+          ffmpeg -v error -f lavfi -i testsrc2=size=1920x1080:rate=60 -t 12 -pix_fmt yuv420p /tmp/film.mp4
+          python train.py --pictures ../../training/screenshots --film /tmp/film.mp4 --film-parts 1 5 6 10 --out /tmp/runs --count 2 --tests 1 --steps 12 --batch 2 --sizes 2 --device cpu | tee /tmp/log.txt
+          python astext.py /tmp/log.txt /tmp/models
+          ls -la /tmp/runs
