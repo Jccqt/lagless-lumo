@@ -35,58 +35,52 @@ def text(lines, left):
     return turn(look), turn(place).float() / 255
 
 
-def arrived(s, older, newer, level=16):
-    """Compares the newer picture around each pixel with the older one, moved by each nearby guess of at least a
-    pixel. A character that walked there was somewhere else before. New text was not. Returns the smallest mean
-    miss of nine pixels, two apart, and how many of the nine match at best when the middle one does."""
+def arrived(s, older, newer):
+    """How well the newer picture around each pixel matches the older one, moved by the best nearby guess of at
+    least a pixel: the mean miss of nine pixels, two apart, in levels. A character that walked there was
+    somewhere else before. New text was not."""
     guesses = s["guesses"][0]
     gh, gw = guesses.shape[:2]
     y, x = spots(data.H, data.W, older)
     block = lambda g, n: torch.round((g.div(2, rounding_mode="floor") * 2 - 7) / 16).clamp(0, n - 1).long()
     ny, nx = block(y, gh), block(x, gw)
     a, b = bright(older)[0], bright(newer)[0]
-    best, most = torch.full((data.H, data.W), 1e9), torch.zeros(data.H, data.W)
+    best = torch.full((data.H, data.W), 1e9)
     nine = lambda p: F.pad(p[None], (2,) * 4, mode="replicate").unfold(2, 5, 1).unfold(3, 5, 1)[0, 0, :, :, ::2, ::2]
     for k in range(9):
         v = guesses[(ny + k // 3 - 1).clamp(0, gh - 1), (nx + k % 3 - 1).clamp(0, gw - 1)]
-        moves = (v ** 2).sum(-1) > 1
         off = (sample(a, x + 0.5 - v[..., 0], y + 0.5 - v[..., 1]) - b).abs() * 255
-        same = (off < level).float()
-        best = torch.where(moves, torch.minimum(best, nine(off).mean((-1, -2))), best)
-        most = torch.where(moves, torch.maximum(most, nine(same).sum((-1, -2)) * same[0]), most)
-    return best[None, None], most[None, None]
+        best = torch.where((v ** 2).sum(-1) > 1, torch.minimum(best, nine(off).mean((-1, -2))), best)
+    return best[None, None]
 
 
 def rules(s, long, changed, older, newer):
     """Which pixels each rule copies from the newer real picture."""
-    miss, match = arrived(s, older, newer)
-    _, close = arrived(s, older, newer, 8)
+    miss = arrived(s, older, newer)
     unless = lambda copy: s["still"] | (long & (~changed | copy))
     return {
         "still for six": s["still"] | long,
         "and still now": unless(torch.zeros_like(long)),
         "came from 16": unless(miss > 16),
         "came from 24": unless(miss > 24),
-        "4 of 9 match": unless(match < 4),
-        "5 of 9 match": unless(match < 5),
-        "6 of 9 match": unless(match < 6),
-        "5 of 9 close": unless(close < 5),
+        "came from 32": unless(miss > 32),
+        "came from 40": unless(miss > 40),
     }
 
 
-SHOWN = ("still for six", "and still now", "came from 16", "5 of 9 match", "5 of 9 close")
+SHOWN = ("still for six", "and still now", "came from 24", "came from 32", "came from 40")
 put = lambda p, t: (p * (1 - t[1]) + t[0] * t[1]).round().to(torch.uint8)
 
 
 @torch.no_grad()
 def one(job):
     """One scene: the scores of every rule, and pieces of the pictures."""
-    folder, i = job
+    folder, i, seed = job
     torch.set_num_threads(1)
     torch.manual_seed(i)
     kept, before, after = text(LINES, 60), text(LINES, 1020), text(LINES[::-1], 1020)
     times = [t - LONG - 0.5 for t in range(LONG + 1)] + [0.0, 0.5]
-    seen = data.scene(data.screenshots(folder), random.Random(100 + i), "cpu", times, camera=False)
+    seen = data.scene(data.screenshots(folder), random.Random(seed + i), "cpu", times, camera=False)
     seen = [put(put(p, kept), before if t < 0 else after) for p, t in zip(seen, times)]
     real = [bright(p.float()[None]) for p in seen[:-2]]
     long = torch.stack([(p - q).abs() < SAME for p, q in zip(real, real[1:])]).all(0)
@@ -133,12 +127,13 @@ def main():
     a = argparse.ArgumentParser()
     a.add_argument("--pictures", required=True)
     a.add_argument("--count", type=int, default=8)
+    a.add_argument("--seed", type=int, default=100)
     a.add_argument("--out", required=True)
     o = a.parse_args()
     os.makedirs(o.out, exist_ok=True)
     folder = os.path.join(o.pictures, "final-fantasy-resonance")
     with ProcessPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
-        done = [d for d in pool.map(one, [(folder, i) for i in range(o.count)]) if d[0]]
+        done = [d for d in pool.map(one, [(folder, i, o.seed) for i in range(o.count)]) if d[0]]
     print(f"game scenes with a still camera: {len(done)} pictures")
     print(f"{'look':7}{'rule':17}{'front edge dB':>14}{'front wrong':>13}{'back wrong':>12}{'still text wrong':>18}{'new text double':>17}{'whole dB':>10}")
     for look, rule in done[0][0]:

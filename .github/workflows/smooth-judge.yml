@@ -77,7 +77,7 @@ jobs:
       - if: matrix.test == 'front'
         name: The front edge of a moving character
         working-directory: tools/smooth
-        run: python front.py --pictures ../../training/screenshots --out /tmp/judged
+        run: python front.py --pictures ../../training/screenshots --seed 200 --out /tmp/judged
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.test }}-${{ matrix.source }}
