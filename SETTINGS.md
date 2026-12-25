@@ -388,8 +388,8 @@ between two real pictures, and shows a made-up picture halfway between them in t
 **What it does:** changes how Smooth mode shows what it can't follow. Off (the clean look): those
 areas show the newer real picture, so they never show a see-through double, but a fast character
 can move at 30 fps for a moment. On (the fluid look): those areas stay blended, which keeps motion
-smoother but can show a faint double image around fast characters, like other frame generation
-tools do.
+smoother but can show a faint double image around fast characters, or for a moment on text that just
+changed, like other frame generation tools do.
 
 - **Default:** off (clean).
 - **Change it when:** you'd rather have smoother motion and don't mind some ghosting.
