@@ -86,11 +86,16 @@ class Mix(nn.Module):
         nn.init.zeros_(self.last.weight)
         nn.init.zeros_(self.last.bias)
 
-    def forward(self, s):
-        f = F.relu(self.first(clues(s)))
+    def small(self, seen):
+        """The network itself, at 1/4 size: from clues to changes."""
+        f = F.relu(self.first(seen))
         for conv in self.mid:
             f = F.relu(conv(f)) + f
-        out = larger(self.last(f))
+        return self.last(f)
+
+    def forward(self, s, small=None):
+        """small: changes worked out elsewhere, to compare the app's shaders with this."""
+        out = larger(self.small(clues(s)) if small is None else small)
         pictures = [s[n] for n in PICTURES]
         if self.moves:
             _, _, h, w = out.shape

@@ -30,10 +30,10 @@ jobs:
           python compare.py write pairs ../../training/screenshots
           if ($LASTEXITCODE) { exit 1 }
           foreach ($i in 0..2) {
-            dotnet run shaders.cs -- ../../src/shaders pairs/$i-older.rgba pairs/$i-newer.rgba pairs/$i-app.rgba 1920 1080
+            dotnet run shaders.cs -- ../../src/shaders pairs/$i-older.rgba pairs/$i-newer.rgba pairs/$i-app.rgba 1920 1080 models/c16-l2-mix-2.txt pairs/$i-mix.rgba
             if ($LASTEXITCODE) { exit 1 }
           }
-          python compare.py check pairs
+          python compare.py check pairs models/c16-l2-mix-2.txt
           if ($LASTEXITCODE) { exit 1 }
   judge:
     name: ${{ matrix.test }} on ${{ matrix.source }}
