@@ -19,7 +19,7 @@ from PIL import Image, ImageDraw, ImageFont
 import data
 from model import bright, fluid, today
 from still import LINES
-from train import load, prepare
+from today import GATE, smooth
 
 LONG, SAME = 6, 4.0  # kHistoryFrames and kHistoryStill in frame_gen.hlsl
 
@@ -35,25 +35,35 @@ def text(lines, left):
     return turn(look), turn(place).float() / 255
 
 
-def rules(s, long, changed, moved):
-    """Which pixels each rule copies from the newer real picture. moved: the picture without any copying."""
+def moving(s, reach):
+    """Places with motion that passed its checks, at least a pixel long, a few steps away in 8 directions."""
+    sure = ((s["trust"] > 0.5) & ((s["motion"] ** 2).sum(1, keepdim=True) > 1)).float()
+    most = sure.clone()
+    for r in reach:  # in 1/4-size pixels
+        p = F.pad(sure, (r,) * 4)
+        for dy in (0, r, 2 * r):
+            for dx in (0, r, 2 * r):
+                most = torch.maximum(most, p[:, :, dy: dy + sure.shape[2], dx: dx + sure.shape[3]])
+    return F.interpolate(most, scale_factor=4) > 0
+
+
+def rules(s, long, changed):
+    """Which pixels each rule copies from the newer real picture."""
     fit = F.interpolate(s["fit"], scale_factor=4)  # how far off the best motion is, in levels
-    # Halfway between the two real pixels at the same place: something changed there without moving.
-    a, b = s["older_real"], s["real"]
-    place = (moved - (a + b) / 2).abs().amax(1, keepdim=True) < 0.2 * (a - b).abs().amax(1, keepdim=True)
     unless = lambda copy: s["still"] | (long & (~changed | copy))
+    near, far = ~moving(s, (4, 8)), ~moving(s, (4, 8, 16))
     return {
         "still for six": s["still"] | long,
         "and still now": unless(torch.zeros_like(long)),
-        "or no fit 16": unless(fit > 16),
-        "or no fit 12": unless(fit > 12),
-        "or no fit 8": unless(fit > 8),
-        "no fit 16, place": unless((fit > 16) | place),
-        "no fit 12, place": unless((fit > 12) | place),
+        "or no fit": unless(fit > 16),
+        "or calm 32": unless(near),
+        "or calm 64": unless(far),
+        "no fit, calm 32": unless((fit > 16) | near),
+        "no fit, calm 64": unless((fit > 16) | far),
     }
 
 
-SHOWN = ("still for six", "and still now", "or no fit 16", "or no fit 12", "no fit 16, place")
+SHOWN = ("still for six", "and still now", "or no fit", "or calm 64", "no fit, calm 64")
 put = lambda p, t: (p * (1 - t[1]) + t[0] * t[1]).round().to(torch.uint8)
 
 
@@ -71,12 +81,12 @@ def one(job):
     long = torch.stack([(p - q).abs() < SAME for p, q in zip(real, real[1:])]).all(0)
     older, middle, newer = seen[-3:]
     changed = (bright(newer.float()[None]) - real[-1]).abs() >= SAME
-    items, _ = prepare([(older, middle, newer)], "cpu", True)
-    if not items:
+    s = smooth(*(p.float() / 255 for p in (older, newer)))
+    if s["share"] > GATE:
         return {}, []
-    s = load(items)
+    s = {n: v[None] for n, v in s.items() if n != "share"}
+    s["answer"] = middle.float()[None] / 255
     older, newer = older.float()[None] / 255, newer.float()[None] / 255
-    s["older_real"] = older
     still_text = kept[1][None] > 0.5
     new_text = torch.maximum(before[1], after[1])[None] > 0.5
     near = F.max_pool2d(torch.maximum(kept[1][None], new_text.float()), 9, 1, 4) > 0
@@ -84,7 +94,7 @@ def one(job):
     shown, rows, sheet = {}, {}, []
     for look, way in (("clean", today), ("fluid", fluid)):
         moved = way({**s, "still": torch.zeros_like(long)}).clamp(0, 1)
-        for rule, copy in rules(s, long, changed, moved).items():
+        for rule, copy in rules(s, long, changed).items():
             p = torch.where(copy, newer, moved)
             if rule in SHOWN:
                 shown[look, rule] = p

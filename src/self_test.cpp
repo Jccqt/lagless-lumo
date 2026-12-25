@@ -450,6 +450,11 @@ void TestFrontEdge(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Ver
                     p[1] = static_cast<uint8_t>(v / 3);
                     p[2] = static_cast<uint8_t>(v / 4);
                 }
+                // The changing text sits on a flat panel, as in a dialogue box.
+                if (x >= kNewX - 24 && x < kNewX + kTextW + 24 && y >= kTextY - 24 && y < kTextY + kTextH + 24) {
+                    p[0] = 170;
+                    p[1] = p[2] = 235;
+                }
                 if (y < kTextY || y >= kTextY + kTextH) continue;
                 if (x >= kStillX && x < kStillX + kTextW) {
                     const int add = noise ? static_cast<int>(Hash(x + 7, y + 7, 30 + noise) * 3.99) : 0;
