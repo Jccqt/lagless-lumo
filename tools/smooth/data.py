@@ -52,13 +52,15 @@ def blob(y, x, size, r_seed):
     return (edge - far + 0.5).clamp(0, 1)
 
 
-def scene(shots, r, device):
-    """One made-up scene. Returns (older, middle, newer)."""
+def scene(shots, r, device, times=(-0.5, 0.0, 0.5), camera=True):
+    """One made-up scene. Returns its picture at every time: older, middle and newer unless told otherwise."""
     pick = lambda: r.choice(shots).to(device).float() / 255
     y, x = (g + 0.5 for g in spots(H, W, torch.zeros(1, device=device)))
     back, zoom = pick(), r.uniform(1.1, 1.4)
     quick = lambda top: top * r.random() ** 1.5 * r.choice((-1, 1))
     pan, grow = (quick(60), quick(24)), r.uniform(-0.01, 0.01)
+    if not camera:
+        pan, grow = (0, 0), 0
     movers = []
     for _ in range(r.randint(1, 6)):
         size = r.uniform(50, 420)
@@ -74,7 +76,7 @@ def scene(shots, r, device):
         hud = (r.randint(0, W - hw), r.randint(0, H - hh), hw, hh, pick())
     noise = r.choice((0, 0.5, 1.0)) / 255
     out = []
-    for t in (-0.5, 0.0, 0.5):
+    for t in times:
         z = zoom * (1 + grow * t)
         p = sample(back, W / 2 + (x - W / 2 - pan[0] * t) / z, H / 2 + (y - H / 2 - pan[1] * t) / z)
         for m in movers:
@@ -85,7 +87,7 @@ def scene(shots, r, device):
             p = p * (1 - k) + k * sample(m["look"], u + m["cut"][0], v + m["cut"][1])
         for g in glows:
             dx, dy = x - g["at"][0] - g["by"][0] * t, y - g["at"][1] - g["by"][1] * t
-            light = g["light"][0] + (g["light"][1] - g["light"][0]) * (t + 0.5)
+            light = g["light"][0] + (g["light"][1] - g["light"][0]) * min(max(t + 0.5, 0), 1)
             p = p + light * torch.exp(-(dx * dx + dy * dy) / g["size"] ** 2) * p.new_tensor(g["colour"])[:, None, None]
         if hud:
             hx, hy, hw, hh, look = hud
