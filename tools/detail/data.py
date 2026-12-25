@@ -71,7 +71,7 @@ def pictures(folders):
 class Pairs:
     """All pictures of one drawn size: solved [n,1,h,w], captured and truth [n,1,H,W], 0 to 1."""
 
-    def __init__(self, full, height, kind, device, seed, size=FULL, mid=MID):
+    def __init__(self, full, height, kind, device, seed, size=FULL, mid=MID, grain=0.5):
         self.low = (round(height * 16 / 9), height)
         self.high = size
         gen = torch.Generator(device).manual_seed(seed)
@@ -83,7 +83,9 @@ class Pairs:
         up = [(t(bilinear(l, m)), t(bilinear(m, h))) for l, m, h in zip(self.low, mid, size)]
         between = apply(up[1][0], up[0][0], drawn).round()
         self.captured = apply(up[1][1], up[0][1], between)
-        self.captured = (self.captured + noise(self.captured, 0.5)).round().clamp(0, 255)
+        # Noise of half a level, or with a larger grain a different amount for every picture.
+        much = 0.5 if grain <= 0.5 else 0.5 + (grain - 0.5) * torch.rand((len(full), 1, 1), device=device, generator=gen)
+        self.captured = (self.captured + noise(self.captured, much)).round().clamp(0, 255)
         rec = [t(recover(l, m, h)) for l, m, h in zip(self.low, mid, size)]
         self.solved = apply(rec[1], rec[0], self.captured)[:, None] / 255
         self.model = apply(up[1][1] @ up[1][0], up[0][1] @ up[0][0], self.solved[:, 0])[:, None]

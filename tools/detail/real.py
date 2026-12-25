@@ -30,7 +30,7 @@ def main():
     for path in o.models:
         saved = torch.load(path, map_location=o.device, weights_only=True)
         s = saved["options"]
-        net = Detail(s["channels"], s["layers"], s["terms"], s.get("pack", 1)).to(o.device)
+        net = Detail(s["channels"], s["layers"], s["terms"], s.get("pack", 1), s.get("hold", False)).to(o.device)
         net.load_state_dict(saved["weights"])
         nets[os.path.splitext(os.path.basename(path))[0]] = net, BASES[s.get("base", "easu")]
     t = lambda m: torch.tensor(m, dtype=torch.float32, device=o.device)

@@ -1,8 +1,8 @@
-"""Trains several sizes of the detail model and prints one table.
+"""Trains several versions of the detail model and prints one table.
 
     python sweep.py --pictures ../../training/screenshots --out runs
 
-Every size is trained on one game and tested on the other, both ways round, so
+Every version is trained on one game and tested on the other, both ways round, so
 no score comes from a picture or a game the model has seen. Finished runs are
 kept: start it again after an interruption and it goes on from there.
 """
@@ -13,12 +13,13 @@ import sys
 
 import torch
 
+from astext import write
+
 GAMES = {"digimon": "digimon-story-time-stranger", "ff": "final-fantasy-resonance"}
-# channels, layers, pack, base. Round 1 is in README.md: six plain sizes. This
-# round looks for the same quality at a lower cost, and only tries designs that
-# are close to the time budget in speed.cs.
-SIZES = [(8, 2, 1, "easu"), (8, 2, 1, "linear"), (12, 2, 2, "easu"), (12, 2, 2, "linear"),
-         (16, 2, 2, "easu"), (16, 2, 2, "linear")]
+# Rounds 1 and 2 are in README.md. Their winner has 8 channels and 2 layers over a plain
+# enlarging. This round looks for the best way to stop the halos it draws around edges.
+WINNER = ["--channels", "8", "--layers", "2", "--base", "linear"]
+VERSIONS = {"plain": [], "hold": ["--hold"], "calm": ["--calm", "2"], "calm-grain": ["--calm", "2", "--grain", "2"]}
 
 
 def main():
@@ -26,30 +27,35 @@ def main():
     a.add_argument("--pictures", required=True)
     a.add_argument("--out", default="runs")
     a.add_argument("--steps", type=int, default=24000)
+    a.add_argument("--device", default="cuda")
+    a.add_argument("--skip", type=int, default=1, help="use every n-th drawn size, for a quick check")
     o = a.parse_args()
     os.makedirs(o.out, exist_ok=True)
     here = os.path.dirname(os.path.abspath(__file__))
-    table = []
-    for channels, layers, pack, base in SIZES:
+    table, models = [], []
+    for version, extra in VERSIONS.items():
         for train, test in (("digimon", "ff"), ("ff", "digimon")):
-            name = f"c{channels}-l{layers}-p{pack}-{base}-{train}"
+            name = f"{version}-{train}"
             path = os.path.join(o.out, name + ".pt")
             if not os.path.exists(path):
                 print(f"\n=== {name}", flush=True)
                 subprocess.run([sys.executable, os.path.join(here, "train.py"),
                                 "--train", os.path.join(o.pictures, GAMES[train]),
-                                "--test", os.path.join(o.pictures, GAMES[test]),
-                                "--out", path, "--steps", str(o.steps), "--channels", str(channels),
-                                "--layers", str(layers), "--pack", str(pack), "--base", base], check=True)
+                                "--test", os.path.join(o.pictures, GAMES[test]), "--out", path,
+                                "--steps", str(o.steps), "--device", o.device, "--skip", str(o.skip), *WINNER, *extra], check=True)
             saved = torch.load(path, map_location="cpu", weights_only=True)
-            table.append((name, test, saved["cost"], saved["unseen"]))
-    lines = [f"{'model':26} {'tested on':10} {'cost':>5} {'captured':>9} {'today':>7} {'model':>7}"
-             "   SSIM today / model   edges today / model"]
-    for name, test, cost, r in table:
-        lines.append(f"{name:26} {test:10} {cost:5.0f} {r['captured'][0]:9.2f} {r['today'][0]:7.2f} {r['model'][0]:7.2f}"
-                     f"   {r['today'][1]:.4f} / {r['model'][1]:.4f}     {r['today'][2]:.3f} / {r['model'][2]:.3f}")
-    text = "\n".join(lines)
-    print("\n" + text)
+            table.append((name, test, saved["unseen"]))
+            if train == "digimon":  # the ones to try on real Final Fantasy captures
+                keep = {k: saved["options"][k] for k in ("channels", "layers", "terms", "pack", "base", "hold")}
+                models.append(write(name, keep, {k: v.numpy() for k, v in saved["weights"].items()}))
+    lines = [f"{'model':20} {'tested on':10} {'captured':>8} {'today':>6} {'model':>6}"
+             "   SSIM today / model   edges today / model   halos today / model"]
+    for name, test, r in table:
+        t, m = r["today"], r["model"]
+        lines.append(f"{name:20} {test:10} {r['captured'][0]:8.2f} {t[0]:6.2f} {m[0]:6.2f}   {t[1]:.4f} / {m[1]:.4f}"
+                     f"     {t[2]:.3f} / {m[2]:.3f}         {t[3]:.2f}% / {m[3]:.2f}%")
+    text = "\n".join(lines) + "\n\n" + "\n".join(models)
+    print("\n##### COPY FROM HERE TO THE END #####\n" + text + "\n##### END #####", flush=True)
     with open(os.path.join(o.out, "results.txt"), "w") as f:
         f.write(text + "\n")
 

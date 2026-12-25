@@ -1,0 +1,42 @@
+name: Detail training check
+
+on:
+  push:
+    paths: ["tools/detail/**", ".github/workflows/detail-training.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Training scripts (no graphics card)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Tools
+        run: |
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q numpy pillow
+      - name: A tiny run from start to finish
+        working-directory: tools/detail
+        run: |
+          for g in digimon-story-time-stranger final-fantasy-resonance; do
+            mkdir -p /tmp/pics/$g; ls ../../training/screenshots/$g/*.png | head -2 | xargs -I{} cp {} /tmp/pics/$g/
+          done
+          python sweep.py --pictures /tmp/pics --out /tmp/runs --steps 100 --device cpu --skip 7 | tee /tmp/log.txt
+      - name: Read the models back from the text
+        working-directory: tools/detail
+        run: |
+          python astext.py /tmp/log.txt /tmp/models
+          python - <<'EOF'
+          import numpy as np, torch
+          for v in ("plain", "hold", "calm", "calm-grain"):
+              a, b = np.load(f"/tmp/models/{v}-digimon.npz"), torch.load(f"/tmp/runs/{v}-digimon.pt", weights_only=True)["weights"]
+              worst = max(np.abs(a[k] - w.numpy()).max() for k, w in b.items())
+              print(v, "largest difference", worst)
+              assert worst < 1e-3
+          EOF

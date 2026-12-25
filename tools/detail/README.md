@@ -8,7 +8,8 @@ it was not trained on, within 2 ms of graphics card time for everything together
   shrunk to half size, which gives a crisp known answer. That is drawn smaller, stretched twice and solved.
 - `model.py` holds the network and a copy of what the app does today, to compare with.
 - `train.py` trains on one game and tests on the other.
-- `sweep.py` does that for several sizes, both ways round, and prints one table.
+- `sweep.py` does that for several versions, both ways round, and prints one table.
+- `astext.py` turns a trained model into text to copy out of the notebook, and back.
 - `real.py` runs trained models on real captures, to look at.
 - `speed.cs` times each design's work on this PC's graphics card (`dotnet run tools/detail/speed.cs`).
 - `colab.ipynb` runs the sweep on Google Colab:
@@ -37,6 +38,26 @@ pictures for the small sizes, so they are held back by their size and not by the
 
 Round 2 looks for the same quality at a lower cost: working on two by two pixels at a time, leaving out
 FSR 1's enlarging step, and training four times longer.
+
+## Round 2
+
+Run on Google Colab (T4) on December 24, 2026: 24,000 steps each. **Simulated**, on the same test pictures as round 1.
+
+| Model | Two by two | Enlarging step | Tested on Final Fantasy | Tested on Digimon |
+| --- | --- | --- | ---: | ---: |
+| Unstretch today | | FSR 1 | 30.67 / 0.9681 | 29.91 / 0.9469 |
+| 8 channels, 2 layers | no | FSR 1 | 32.18 / 0.9754 | 31.17 / 0.9578 |
+| **8 channels, 2 layers** | no | plain | **32.45 / 0.9771** | **31.33 / 0.9598** |
+| 12 channels, 2 layers | yes | FSR 1 | 31.45 / 0.9719 | 30.71 / 0.9538 |
+| 12 channels, 2 layers | yes | plain | 31.71 / 0.9738 | 30.49 / 0.9519 |
+| 16 channels, 2 layers | yes | FSR 1 | 31.65 / 0.9734 | 30.82 / 0.9548 |
+| 16 channels, 2 layers | yes | plain | 31.99 / 0.9749 | 30.87 / 0.9555 |
+
+The smallest design does best, and better without FSR 1's step. It matches round 1's 16 channels, which were too slow.
+Working on two by two pixels at a time costs too much quality.
+
+Round 3 trains that design four ways, to stop the halos described under [Speed](#speed): as it is, never going past the
+small pixels around, with an extra cost for halos, and that with more noise in the training pictures.
 
 ## Speed
 

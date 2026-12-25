@@ -35,6 +35,18 @@ def edges(a, b):
     return 255 * 0.5 * (((a - b).diff(dim=-1)).abs().mean() + ((a - b).diff(dim=-2)).abs().mean()).item()
 
 
+def reach(p):
+    """The darkest and brightest value in the 3 by 3 pixels around each one."""
+    q = F.pad(p, (1, 1, 1, 1), mode="replicate")
+    return -F.max_pool2d(-q, 3, 1), F.max_pool2d(q, 3, 1)
+
+
+def past(p, truth):
+    """How far each pixel goes past everything the known answer has around it."""
+    low, high = reach(truth)
+    return F.relu(p - high) + F.relu(low - p)
+
+
 def whole(pairs):
     n, device = len(pairs.solved), pairs.solved.device
     ys = places(pairs.low[1], pairs.high[1], 0, pairs.high[1], device).expand(n, -1)
@@ -58,13 +70,14 @@ def test(net, sets, base_name="easu"):
                 out["model"] = (cap + keep * (net(solved, ys, xs, under) - cap)).clamp(0, 1)
             for name, p in out.items():
                 p = (p * 255).round() / 255
-                rows.setdefault(name, []).append((psnr(p, truth), ssim(p, truth), edges(p, truth)))
+                rows.setdefault(name, []).append((psnr(p, truth), ssim(p, truth), edges(p, truth),
+                                                 100 * (past(p, truth) > 8 / 255).float().mean().item()))
     return {k: [sum(c) / len(c) for c in zip(*v)] for k, v in rows.items()}
 
 
 def show(title, rows):
-    for name, (p, s, e) in rows.items():
-        print(f"  {title:14} {name:9} {p:6.2f} dB  SSIM {s:.4f}  edges {e:.3f}", flush=True)
+    for name, (p, s, e, halo) in rows.items():
+        print(f"  {title:14} {name:9} {p:6.2f} dB  SSIM {s:.4f}  edges {e:.3f}  halos {halo:.2f}%", flush=True)
 
 
 def main():
@@ -78,6 +91,9 @@ def main():
     a.add_argument("--terms", type=int, default=8)
     a.add_argument("--pack", type=int, default=1, help="2: work on two by two pixels at a time")
     a.add_argument("--base", choices=sorted(BASES), default="easu", help="the enlarged picture the model corrects")
+    a.add_argument("--hold", action="store_true", help="never go past the small pixels around")
+    a.add_argument("--calm", type=float, default=0, help="extra cost for going past the known answer's surroundings")
+    a.add_argument("--grain", type=float, default=0.5, help="up to this much noise in the training pictures, in levels")
     a.add_argument("--skip", type=int, default=1, help="use every n-th drawn size, for a quick check")
     a.add_argument("--seed", type=int, default=0)
     a.add_argument("--device", default="cuda")
@@ -86,7 +102,7 @@ def main():
     began = time.time()
     names, pics = pictures(o.train)
     full = half_size(pics, o.device)
-    sets = [Pairs(full, h, k, o.device, 100 * i + j)
+    sets = [Pairs(full, h, k, o.device, 100 * i + j, grain=o.grain)
             for i, h in enumerate(HEIGHTS[:: o.skip]) for j, k in enumerate(("area", "lanczos"))]
     _, others = pictures(o.test)
     held = half_size(others, o.device)
@@ -94,7 +110,7 @@ def main():
     print(f"{len(names)} pictures to train on, {len(held)} to test on, {time.time() - began:.0f} s to prepare",
           flush=True)
 
-    net = Detail(o.channels, o.layers, o.terms, o.pack).to(o.device)
+    net = Detail(o.channels, o.layers, o.terms, o.pack, o.hold).to(o.device)
     print(f"numbers in the model: {sum(p.numel() for p in net.parameters())}, cost {net.cost():.0f}")
     best = torch.optim.Adam(net.parameters(), 3e-3)
     plan = torch.optim.lr_scheduler.OneCycleLR(best, 3e-3, o.steps, pct_start=0.05)
@@ -122,6 +138,8 @@ def main():
         got = cap + trust(cap, model) * (net(small, ys, xs, BASES[o.base](small, ys, xs)) - cap)
         miss = got - truth
         loss = (miss ** 2 + 1e-6).sqrt().mean() + 0.5 * (miss.diff(dim=-1).abs().mean() + miss.diff(dim=-2).abs().mean())
+        if o.calm:
+            loss = loss + o.calm * past(got, truth).mean()
         best.zero_grad(set_to_none=True)
         loss.backward()
         best.step()

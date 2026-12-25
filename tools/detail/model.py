@@ -15,10 +15,14 @@ class Detail(nn.Module):
     it. So one model fits every drawn size, and most work is on the small picture.
 
     pack=2 handles two by two pixels at a time: a quarter of the places to work
-    out, so each can have more channels for the same cost."""
+    out, so each can have more channels for the same cost.
 
-    def __init__(self, channels=8, layers=2, terms=8, pack=1):
+    hold keeps every output pixel between the darkest and brightest of the four
+    small pixels around it, so an edge can't get a halo."""
+
+    def __init__(self, channels=8, layers=2, terms=8, pack=1, hold=False):
         super().__init__()
+        self.hold = hold
         self.terms, self.pack = terms, pack
         width = 3 if pack > 1 else 5
         self.first = nn.Conv2d(pack * pack, channels, width, padding=width // 2, padding_mode="replicate")
@@ -48,7 +52,7 @@ class Detail(nn.Module):
         b, _, h, w = patch.shape
         y0, x0 = ys.floor().long(), xs.floor().long()
         batch = torch.arange(b, device=small.device)[:, None, None]
-        out = 0
+        out, around = 0, []
         for dy in (0, 1):
             for dx in (0, 1):
                 yi, xi = (y0 + dy).clamp(0, h - 1), (x0 + dx).clamp(0, w - 1)
@@ -59,7 +63,12 @@ class Detail(nn.Module):
                                      u ** 3, v ** 3, u ** 3 * v, u * v ** 3][: self.terms], -1)
                 c = patch.permute(0, 2, 3, 1)[batch, yi[:, :, None], xi[:, None, :]]
                 out = out + weight * (c * shape).sum(-1)
-        return base + out[:, None]
+                around.append(small[:, 0][batch, yi[:, :, None], xi[:, None, :]])
+        out = base + out[:, None]
+        if self.hold:
+            around = torch.stack(around)
+            out = torch.maximum(torch.minimum(out, around.amax(0)[:, None]), around.amin(0)[:, None])
+        return out
 
 
 def easu(small, ys, xs):
