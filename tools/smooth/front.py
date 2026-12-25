@@ -19,7 +19,7 @@ from PIL import Image, ImageDraw, ImageFont
 import data
 from model import bright, fluid, today
 from still import LINES
-from today import GATE, smooth
+from today import GATE, sample, smooth, spots
 
 LONG, SAME = 6, 4.0  # kHistoryFrames and kHistoryStill in frame_gen.hlsl
 
@@ -35,35 +35,42 @@ def text(lines, left):
     return turn(look), turn(place).float() / 255
 
 
-def moving(s, reach):
-    """Places with motion that passed its checks, at least a pixel long, a few steps away in 8 directions."""
-    sure = ((s["trust"] > 0.5) & ((s["motion"] ** 2).sum(1, keepdim=True) > 1)).float()
-    most = sure.clone()
-    for r in reach:  # in 1/4-size pixels
-        p = F.pad(sure, (r,) * 4)
-        for dy in (0, r, 2 * r):
-            for dx in (0, r, 2 * r):
-                most = torch.maximum(most, p[:, :, dy: dy + sure.shape[2], dx: dx + sure.shape[3]])
-    return F.interpolate(most, scale_factor=4) > 0
+def arrived(s, older, newer):
+    """How well the newer picture around each pixel matches the older one, moved by the best nearby guess of at
+    least a pixel (levels). A character that walked there was somewhere else before. New text was not."""
+    guesses = s["guesses"][0]
+    gh, gw = guesses.shape[:2]
+    y, x = spots(data.H, data.W, older)
+    block = lambda g, n: torch.round((g.div(2, rounding_mode="floor") * 2 - 7) / 16).clamp(0, n - 1).long()
+    ny, nx = block(y, gh), block(x, gw)
+    a, b = bright(older)[0], bright(newer)[0]
+    best = torch.full((data.H, data.W), 1e9)
+    for k in range(9):
+        v = guesses[(ny + k // 3 - 1).clamp(0, gh - 1), (nx + k % 3 - 1).clamp(0, gw - 1)]
+        off = (sample(a, x + 0.5 - v[..., 0], y + 0.5 - v[..., 1]) - b).abs()
+        # The mean of nine pixels, two apart.
+        off = F.pad(off[None], (2,) * 4, mode="replicate").unfold(2, 5, 1).unfold(3, 5, 1)[0, 0, :, :, ::2, ::2].mean((-1, -2)) * 255
+        best = torch.where((v ** 2).sum(-1) > 1, torch.minimum(best, off), best)
+    return best[None, None]
 
 
-def rules(s, long, changed):
+def rules(s, long, changed, older, newer):
     """Which pixels each rule copies from the newer real picture."""
     fit = F.interpolate(s["fit"], scale_factor=4)  # how far off the best motion is, in levels
+    came = arrived(s, older, newer)
     unless = lambda copy: s["still"] | (long & (~changed | copy))
-    near, far = ~moving(s, (4, 8)), ~moving(s, (4, 8, 16))
     return {
         "still for six": s["still"] | long,
         "and still now": unless(torch.zeros_like(long)),
         "or no fit": unless(fit > 16),
-        "or calm 32": unless(near),
-        "or calm 64": unless(far),
-        "no fit, calm 32": unless((fit > 16) | near),
-        "no fit, calm 64": unless((fit > 16) | far),
+        "came from 6": unless(came > 6),
+        "came from 10": unless(came > 10),
+        "came from 16": unless(came > 16),
+        "came 10, fit": unless((came > 10) | (fit > 16)),
     }
 
 
-SHOWN = ("still for six", "and still now", "or no fit", "or calm 64", "no fit, calm 64")
+SHOWN = ("still for six", "and still now", "came from 6", "came from 10", "came 10, fit")
 put = lambda p, t: (p * (1 - t[1]) + t[0] * t[1]).round().to(torch.uint8)
 
 
@@ -92,9 +99,10 @@ def one(job):
     near = F.max_pool2d(torch.maximum(kept[1][None], new_text.float()), 9, 1, 4) > 0
     front, back = long & changed & ~near, ~long & changed & ~near
     shown, rows, sheet = {}, {}, []
+    choices = rules(s, long, changed, older, newer)
     for look, way in (("clean", today), ("fluid", fluid)):
         moved = way({**s, "still": torch.zeros_like(long)}).clamp(0, 1)
-        for rule, copy in rules(s, long, changed).items():
+        for rule, copy in choices.items():
             p = torch.where(copy, newer, moved)
             if rule in SHOWN:
                 shown[look, rule] = p

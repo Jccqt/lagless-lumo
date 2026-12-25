@@ -232,4 +232,4 @@ def smooth(a, b):
             "older": sample(a, x - full[0] / 2, y - full[1] / 2),
             "newer": sample(b, x + full[0] / 2, y + full[1] / 2),
             "real": b, "still": is_still(a, b), "share": share,
-            "motion": v, "trust": trust, "marks": marks, "fit": fit, "before": quarter[0][0]}
+            "motion": v, "trust": trust, "marks": marks, "fit": fit, "before": quarter[0][0], "guesses": guesses}
