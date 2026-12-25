@@ -59,6 +59,34 @@ Working on two by two pixels at a time costs too much quality.
 Round 3 trains that design four ways, to stop the halos described under [Speed](#speed): as it is, never going past the
 small pixels around, with an extra cost for halos, and that with more noise in the training pictures.
 
+## Round 3
+
+Run on Google Colab (T4) on December 25, 2026: round 2's winner, 24,000 steps each. **Simulated**. Halos are the pixels
+more than 8 levels past everything the known answer has around them.
+
+| Version | Tested on Final Fantasy | Halos | Tested on Digimon | Halos |
+| --- | ---: | ---: | ---: | ---: |
+| Unstretch today | 30.67 / 0.9681 | 0.16% | 29.91 / 0.9469 | 0.27% |
+| As it is | 32.46 / 0.9772 | 0.18% | 31.32 / 0.9591 | 0.26% |
+| **Held between the small pixels around** | 31.92 / 0.9760 | **0.08%** | 31.07 / 0.9572 | **0.11%** |
+| Extra cost for halos | 32.27 / 0.9763 | 0.10% | 31.13 / 0.9577 | 0.15% |
+| Extra cost and more noise | 32.10 / 0.9731 | 0.11% | 31.10 / 0.9527 | 0.15% |
+
+**Measured** on five real captures of Final Fantasy Resonance, with the models trained on Digimon. There is no known answer
+here. Halos are pixels past the captured brightness within two pixels.
+
+| Version | Past by 8 levels | Past by 20 levels | Strong edges, against the capture |
+| --- | ---: | ---: | ---: |
+| Unstretch today | 1.54% | 0.122% | 1.07 times as steep |
+| As it is | 1.95% | 0.364% | 1.12 |
+| **Held between the small pixels around** | **1.02%** | **0.061%** | 1.10 |
+| Extra cost for halos | 1.33% | 0.210% | 1.10 |
+| Extra cost and more noise | 0.89% | 0.153% | 1.10 |
+
+**Decision:** the held version is the best of them: a little crisper than Unstretch today, with fewer halos. Side by
+side, the difference is hard to see even at three times the size, so it stays out of the app for now. Round 1's model with 155 times
+as many numbers scored only about 1 dB higher, so a bigger network on one picture is not the way to a clear step up.
+
 ## Speed
 
 **Measured** on a GTX 1660 Ti on December 24, 2026 with `speed.cs`: Direct3D 11 timestamps, made-up weights,
