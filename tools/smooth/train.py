@@ -15,6 +15,7 @@ import torch.nn.functional as F
 from PIL import Image
 
 import data
+from astext import write
 from model import PICTURES, Mix, today
 from today import GATE, smooth
 
@@ -161,6 +162,7 @@ def main():
     for name, show in (("newer real picture", lambda s: s["real"]), ("Smooth mode today", today), ("best pick (limit)", best_pick)):
         table += [line(name, n, score(show, t)) for n, t in tests.items()]
     print("\n".join(table), flush=True)
+    small = {}
     for channels, layers, moves in SIZES[: o.sizes]:
         name = f"c{channels}-l{layers}-{'moves' if moves else 'mix'}"
         torch.manual_seed(0)
@@ -172,11 +174,17 @@ def main():
         print("\n".join(table[-len(tests):]), flush=True)
         torch.save({"options": {"channels": channels, "layers": layers, "moves": moves}, "weights": net.state_dict(),
                     "unseen": results}, os.path.join(o.out, name + ".pt"))
+        if channels <= 16:  # small enough for the app: remember it, with its average score in the hard places
+            small[name] = (sum(r[2] for r in results.values()) / len(results),
+                           write(name, {"channels": channels, "layers": layers, "moves": moves},
+                                 {k: v.cpu().numpy() for k, v in net.state_dict().items()}))
         for n, t in tests.items():
             picture(net, t[:4], os.path.join(o.out, f"{name}-{n.replace(' ', '-')}.png"))
-    print("\n" + "\n".join(table))
+    best = sorted(small, key=lambda n: -small[n][0])[:2]
+    text = "\n".join(table) + "\n\n" + "\n".join(small[n][1] for n in best)
+    print("\n##### COPY FROM HERE TO THE END #####\n" + text + "\n##### END #####", flush=True)
     with open(os.path.join(o.out, "results.txt"), "w") as f:
-        f.write("\n".join(table) + "\n")
+        f.write(text + "\n")
 
 
 if __name__ == "__main__":

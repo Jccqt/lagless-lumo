@@ -11,6 +11,7 @@ what the real pictures hold, and before training it does exactly what the rules 
 - `data.py` makes the training pictures.
 - `model.py` holds the network.
 - `train.py` trains several sizes and prints one table.
+- `astext.py` turns a trained model into text to copy out of the notebook, and back.
 - `check.py` tests all of it on pictures with known answers. GitHub runs it on every push that changes this folder.
 
 **To train:** open the [notebook on Google Colab](https://colab.research.google.com/github/Jccqt/lagless-lumo/blob/feat/smooth-model/tools/smooth/colab.ipynb),
