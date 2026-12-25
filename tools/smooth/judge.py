@@ -76,7 +76,7 @@ def main():
             db = [-10 * np.log10(np.nanmean(c)) for c in r[:, :-1].T]
             print(f"{n:24}" + "".join(f"{v:9.2f}" for v in db) + f"   {np.nanmean(r[:, -1]):.2f} of the answer's")
         for n in nets:
-            gain = [10 * np.log10(f[0] / m[0]) for f, m in zip(rows["fluid look"], rows[n])]
+            gain = [10 * np.log10(f[0] / m[0]) for f, m in zip(rows["fluid look"], rows[n]) if f[0] and m[0]]
             print(f"{n} against the fluid look, picture by picture: better on {sum(g > 0 for g in gain)} of {len(gain)}, "
                   f"{min(gain):+.2f} to {max(gain):+.2f} dB, average {np.mean(gain):+.2f}")
         print("columns in the picture: clean look, fluid look,", ", ".join(nets), "and the answer")
