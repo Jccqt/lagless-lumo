@@ -15,8 +15,7 @@ import torch.nn.functional as F
 from PIL import Image, ImageDraw, ImageFont
 
 import data
-from astext import read
-from model import Mix, bright, fluid, today
+from model import bright, fluid, saved, today
 from train import load, prepare
 
 LINES = ("HP 4821 / 5000   MP 312", "Attack   Magic   Items   Defend", "Go to Olderion, the aquapolis", "x3   12:45   Lv 27")
@@ -57,7 +56,7 @@ def rules(older, newer, s):
 
 def main():
     a = argparse.ArgumentParser()
-    a.add_argument("--model", default="models/c16-l2-mix.txt")
+    a.add_argument("--model", nargs="+", default=["models/c16-l2-mix.txt"], help="tested with the first and today's rule")
     a.add_argument("--pictures", required=True)
     a.add_argument("--film", default="")
     a.add_argument("--part", type=float, nargs=2, default=(420, 540))
@@ -65,10 +64,8 @@ def main():
     a.add_argument("--out", required=True)
     o = a.parse_args()
     os.makedirs(o.out, exist_ok=True)
-    with open(o.model, encoding="utf-8") as f:
-        (_, (options, weights)), = read(f.read()).items()
-    net = Mix(**options)
-    net.load_state_dict({k: torch.from_numpy(v) for k, v in weights.items()})
+    nets = saved(o.model)
+    name = next(iter(nets))
     look, place = label()
     triples = data.film(o.film, *o.part, o.count, 11) if o.film else data.scenes(
         os.path.join(o.pictures, "final-fantasy-resonance"), o.count, 12, "cpu")
@@ -86,8 +83,10 @@ def main():
             near = (F.max_pool2d(place[None], 9, 1, 4) > 0) & ~text
             chosen = rules(older, newer, s)
             shown = {}
-            for look_name, way in (("clean", today), ("fluid", fluid), ("model", net)):
+            for look_name, way in (("clean", today), ("fluid", fluid), *nets.items()):
                 for rule, still in chosen.items():
+                    if look_name in nets and rule not in ("brightness only", "today"):
+                        continue
                     p = way({**s, "still": still > 0.5}).clamp(0, 1)
                     shown[look_name, rule] = p
                     off = (p - s["answer"]).abs().amax(1, keepdim=True) * 255
@@ -97,16 +96,17 @@ def main():
                     rows.setdefault((look_name, rule), []).append([
                         speck[~text & ~near].float().mean().item() * 1e6, (off[text] > 16).float().mean().item(),
                         (off[near] > 16).float().mean().item(), ((p - s["answer"]) ** 2)[(~text).expand_as(p)].mean().item()])
-            wrong = ((shown["fluid", "brightness only"] - s["answer"]).abs().amax(1, keepdim=True) * 255 > 40).float() * chosen["brightness only"]
-            most = F.avg_pool2d(wrong, (200, 260), (20, 20))[0, 0]
+            # The piece where the first model has the most pixels that are badly wrong and right in the fluid look.
+            wrong = {n: (shown[n, "today"] - s["answer"]).abs().amax(1, keepdim=True) * 255 > 40 for n in (name, "fluid")}
+            most = F.avg_pool2d((wrong[name] & ~wrong["fluid"]).float(), (200, 260), (20, 20))[0, 0]
             y, x = (v * 20 for v in divmod(int(most.argmax()), most.shape[1]))
             sheet.append(torch.cat([p[0, :, y: y + 200, x: x + 260] for p in (
-                shown["fluid", "brightness only"], shown["fluid", "today"], shown["fluid", "colour, 15 of 5x5"], s["answer"])], 2))
+                shown["clean", "today"], shown["fluid", "today"], *(shown[n, "today"] for n in nets), s["answer"])], 2))
     print(f"{'film' if o.film else 'game scenes'}: {used} pictures with still text on top")
-    print(f"{'look':7}{'rule':20}{'specks per million':>20}{'still text wrong':>18}{'beside text wrong':>19}{'dB':>8}")
+    print(f"{'look':16}{'rule':20}{'specks per million':>20}{'still text wrong':>18}{'beside text wrong':>19}{'dB':>8}")
     for (name, rule), r in rows.items():
         r = np.mean(r, 0)
-        print(f"{name:7}{rule:20}{r[0]:20.0f}{r[1]:18.2%}{r[2]:19.2%}{-10 * np.log10(r[3]):8.2f}")
+        print(f"{name:16}{rule:20}{r[0]:20.0f}{r[1]:18.2%}{r[2]:19.2%}{-10 * np.log10(r[3]):8.2f}")
     Image.fromarray((torch.cat(sheet, 1) * 255).round().byte().permute(1, 2, 0).numpy()).save(os.path.join(o.out, "still.png"))
 
 

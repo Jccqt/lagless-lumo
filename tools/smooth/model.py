@@ -1,7 +1,11 @@
 """The mixing model: decides, place by place, which picture Smooth mode should trust."""
+import os
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+
+from astext import read
 
 PICTURES = ("blend", "older", "newer", "real")
 CLUES = 9
@@ -76,3 +80,15 @@ class Mix(nn.Module):
                 pictures[i] = F.grid_sample(pictures[i], grid, padding_mode="border", align_corners=False)
         k = torch.softmax(torch.log(shares(s) + 1e-3) + out[:, :4], 1)
         return finish(s, sum(k[:, i: i + 1] * p for i, p in enumerate(pictures)))
+
+
+def saved(paths, device="cpu"):
+    """file name -> trained model, for every text file with one model in it."""
+    out = {}
+    for path in paths:
+        with open(path, encoding="utf-8") as f:
+            (options, weights), = read(f.read()).values()
+        net = Mix(**options).to(device)
+        net.load_state_dict({k: torch.from_numpy(v) for k, v in weights.items()})
+        out[os.path.splitext(os.path.basename(path))[0]] = net
+    return out
