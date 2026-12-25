@@ -8,7 +8,8 @@ import torch
 import torch.nn.functional as F
 
 PENALTY, FIT, SPREAD = 0.25, 32.0, 12.0
-ERR, GATE, STILL = 16.0, 0.20, 2.0
+ERR, GATE = 16.0, 0.20
+STILL, COLOUR, AROUND = 2.0, 6.0, 6
 AGREE, LOOK = 8.0, 32.0
 
 
@@ -180,6 +181,13 @@ def precise(prev, cur):
     return v, around(trust, 2, "mean")
 
 
+def is_still(a, b):
+    """Pixels that look the same in both real pictures, with most of the 3x3 around them the same too."""
+    d = (a - b) * 255
+    same = ((luma(d).abs() < STILL) & (d.abs().amax(0, keepdim=True) < COLOUR)).float()
+    return (same > 0) & (around(same, 1, "mean") * 9 > AROUND - 0.5)
+
+
 def smooth(a, b):
     """Everything the last pass works with, for the older picture a and the newer one b."""
     h, w = a.shape[1:]
@@ -223,5 +231,5 @@ def smooth(a, b):
     return {"blend": total / weights,
             "older": sample(a, x - full[0] / 2, y - full[1] / 2),
             "newer": sample(b, x + full[0] / 2, y + full[1] / 2),
-            "real": b, "still": (la - lb).abs() * 255 < STILL, "share": share,
+            "real": b, "still": is_still(a, b), "share": share,
             "motion": v, "trust": trust, "marks": marks, "fit": fit, "before": quarter[0][0]}

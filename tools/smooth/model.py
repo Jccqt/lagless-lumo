@@ -40,6 +40,11 @@ def today(s):
     return finish(s, sum(k[:, i: i + 1] * s[n] for i, n in enumerate(PICTURES)))
 
 
+def fluid(s):
+    """The fluid look: as today, but marked places keep the soft blend."""
+    return today({**s, "marks": torch.zeros_like(s["marks"])})
+
+
 class Mix(nn.Module):
     """A few small layers at 1/4 size. They change how much each picture counts and,
     with moves, shift the older and newer one by up to 8 pixels. It can only show what

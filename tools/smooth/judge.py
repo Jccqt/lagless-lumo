@@ -12,13 +12,8 @@ from PIL import Image
 
 import data
 from astext import read
-from model import PICTURES, Mix, bright, finish, shares, today
+from model import PICTURES, Mix, bright, finish, fluid, shares, today
 from train import load, prepare
-
-
-def fluid(s):
-    """The fluid look: as today, but marked places keep the soft blend."""
-    return today({**s, "marks": torch.zeros_like(s["marks"])})
 
 
 def side_only(s):

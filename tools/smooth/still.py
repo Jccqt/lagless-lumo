@@ -1,8 +1,8 @@
 """Tests ways to decide which pixels are still (copied from the newer real picture).
 
-Smooth mode calls a pixel still when its brightness is the same in both real pictures. On moving text and
-edges that also happens by chance, and leaves specks. The rule is there for HUD text, so every picture here
-also gets still text on top of the moving scene.
+Smooth mode used to call a pixel still when its brightness was the same in both real pictures. On moving text
+and edges that also happens by chance, and left specks. "today" is the rule the app uses now. The rule is there
+for HUD text, so every picture here also gets still text on top of the moving scene.
 
     python still.py --pictures ../../training/screenshots --film film.mp4 --out still
 """
@@ -16,8 +16,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 import data
 from astext import read
-from judge import fluid
-from model import Mix, bright, today
+from model import Mix, bright, fluid, today
 from train import load, prepare
 
 LINES = ("HP 4821 / 5000   MP 312", "Attack   Magic   Items   Defend", "Go to Olderion, the aquapolis", "x3   12:45   Lv 27")
@@ -44,14 +43,14 @@ def rules(older, newer, s):
     same = ((bright(older) - bright(newer)).abs() * 255 < 2).float()
     colour = same * ((older - newer).abs().amax(1, keepdim=True) * 255 < 6).float()
     return {
-        "today": same,
+        "brightness only": same,
         "never": torch.zeros_like(same),
         "colour too": colour,
         "all of 3x3": around(same, 1, "all"),
         "6 of 3x3": same * (around(same, 1, "mean") > 5.5 / 9).float(),
         "all of 5x5": around(same, 2, "all"),
         "15 of 5x5": same * (around(same, 2, "mean") > 14.5 / 25).float(),
-        "colour, 6 of 3x3": colour * (around(colour, 1, "mean") > 5.5 / 9).float(),
+        "today": colour * (around(colour, 1, "mean") > 5.5 / 9).float(),
         "colour, 15 of 5x5": colour * (around(colour, 2, "mean") > 14.5 / 25).float(),
     }
 
@@ -98,11 +97,11 @@ def main():
                     rows.setdefault((look_name, rule), []).append([
                         speck[~text & ~near].float().mean().item() * 1e6, (off[text] > 16).float().mean().item(),
                         (off[near] > 16).float().mean().item(), ((p - s["answer"]) ** 2)[(~text).expand_as(p)].mean().item()])
-            wrong = ((shown["fluid", "today"] - s["answer"]).abs().amax(1, keepdim=True) * 255 > 40).float() * chosen["today"]
+            wrong = ((shown["fluid", "brightness only"] - s["answer"]).abs().amax(1, keepdim=True) * 255 > 40).float() * chosen["brightness only"]
             most = F.avg_pool2d(wrong, (200, 260), (20, 20))[0, 0]
             y, x = (v * 20 for v in divmod(int(most.argmax()), most.shape[1]))
             sheet.append(torch.cat([p[0, :, y: y + 200, x: x + 260] for p in (
-                shown["fluid", "today"], shown["fluid", "all of 3x3"], shown["fluid", "15 of 5x5"], s["answer"])], 2))
+                shown["fluid", "brightness only"], shown["fluid", "today"], shown["fluid", "colour, 15 of 5x5"], s["answer"])], 2))
     print(f"{'film' if o.film else 'game scenes'}: {used} pictures with still text on top")
     print(f"{'look':7}{'rule':20}{'specks per million':>20}{'still text wrong':>18}{'beside text wrong':>19}{'dB':>8}")
     for (name, rule), r in rows.items():

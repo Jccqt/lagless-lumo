@@ -16,11 +16,11 @@ from PIL import Image
 
 import data
 from astext import write
-from model import PICTURES, Mix, today
+from model import PICTURES, Mix, fluid, today
 from today import GATE, smooth
 
-# channels, layers, moves. The last one is too slow for the app: it shows what there is to gain.
-SIZES = [(8, 1, True), (8, 2, True), (16, 2, False), (16, 2, True), (16, 4, True), (32, 4, True), (64, 8, True)]
+# channels, layers, moves. Bigger ones did not score better in the first run (see README.md).
+SIZES = [(8, 1, False), (16, 2, True), (8, 2, False), (16, 2, False)]
 WHOLE = PICTURES + ("answer",)
 SMALL = ("trust", "marks", "fit", "before")
 
@@ -159,7 +159,7 @@ def main():
     print("to test on:", ", ".join(f"{len(t)} {n}" for n, t in tests.items()), f"{time.time() - start:.0f} s", flush=True)
     line = lambda name, where, r: f"{name:22} {where:12} {r[0]:7.2f} {r[1]:8.4f} {r[2]:11.2f}"
     table = [f"{'':22} {'tested on':12} {'dB':>7} {'SSIM':>8} {'hard places':>11}"]
-    for name, show in (("newer real picture", lambda s: s["real"]), ("Smooth mode today", today), ("best pick (limit)", best_pick)):
+    for name, show in (("newer real picture", lambda s: s["real"]), ("clean look today", today), ("fluid look today", fluid), ("best pick (limit)", best_pick)):
         table += [line(name, n, score(show, t)) for n, t in tests.items()]
     print("\n".join(table), flush=True)
     small = {}

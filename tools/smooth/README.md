@@ -17,8 +17,8 @@ what the real pictures hold, and before training it does exactly what the rules 
 - `still.py` tests safer rules for pixels that count as still.
 - `check.py` tests all of it on pictures with known answers. GitHub runs it on every push that changes this folder.
 
-**To train:** open the [notebook on Google Colab](https://colab.research.google.com/github/Jccqt/lagless-lumo/blob/feat/smooth-model/tools/smooth/colab.ipynb),
-pick the A100 GPU (or L4, or T4) under **Runtime > Change runtime type**, and choose **Runtime > Run all**.
+**To train:** open the [notebook on Google Colab](https://colab.research.google.com/github/Jccqt/lagless-lumo/blob/main/tools/smooth/colab.ipynb),
+pick the L4 GPU (or T4) under **Runtime > Change runtime type**, and choose **Runtime > Run all**.
 
 ## Where the pictures come from
 
@@ -63,15 +63,15 @@ A bigger model did not help, and neither did letting it move the pictures.
 dB favours a soft blend over a sharp picture in the wrong place, so it does not settle which look a player prefers.
 In the worst pieces, the model looked much like the fluid look.
 
-**Specks, a bug in the app's own rule.** Smooth mode copies a pixel from the newer real picture when its brightness
-is the same in both real pictures. On moving text and edges that also happens by chance, and leaves black and white
-specks. The model inherits them. `still.py` tried safer rules on eight game scenes with still text on top (fluid look):
+**Specks, a bug in the app's own rule, now fixed.** Smooth mode copied a pixel from the newer real picture when its
+brightness was the same in both real pictures. On moving text and edges that also happens by chance, and left black and
+white specks. The first model inherited them. `still.py` tried safer rules on eight game scenes with still text on top (fluid look):
 
 | Rule for a still pixel | Specks per million pixels | Still text wrong | Picture |
 | --- | ---: | ---: | ---: |
-| Today: same brightness | 3,827 | 3.15% | 27.50 dB |
+| Before: same brightness | 3,827 | 3.15% | 27.50 dB |
 | Same colour too | 1,982 | 3.20% | 27.97 dB |
-| Same colour, and at least 6 of the 3x3 around it | 1,267 | 5.45% | 28.41 dB |
+| **Now in the app:** same colour, and at least 6 of the 3x3 around it | 1,267 | 5.45% | 28.41 dB |
 | Same colour, and at least 15 of the 5x5 around it | 1,183 | 6.73% | 28.49 dB |
 | Never copy | 1,112 | 40.05% | 28.70 dB |
 
@@ -79,7 +79,8 @@ In the clean look, the 3x3 colour rule cut the specks from 3,689 to 1,901. On th
 in the fluid look. The HUD history, which protects text that stays still for six real frames, is not part of this test,
 so the harm to still text in the app should be smaller. That is not verified.
 
-**Next:** fix the still rule in the app first, then train the model again on pictures without the specks.
+**Next:** train again. `today.py` now has the fixed rule, and the table also shows the fluid look. The model is only
+worth building into the app if it clearly beats the fluid look, in the numbers and in the pictures.
 
 ## Still open
 
