@@ -369,7 +369,8 @@ between two real pictures, and shows a made-up picture halfway between them in t
   clean look (the default) shows that area from the newer real picture, so nothing ghosts and that
   area just moves at 30 fps. If most of the picture can't be followed (a fast turn, a cut), the
   whole in-between picture is the newer real one. Still pixels and a still HUD come straight from
-  the real picture.
+  the real picture. A pixel counts as still when it and most of the pixels around it keep the same
+  colour, so moving text and edges don't get specks from single pixels that match by chance.
 - **What it can't fix:** it only has the finished picture, with no help from the game, so a
   character uncovering the background, fast spins and see-through effects can still look a little
   off for one frame. Feet, shadows and particles are the usual places.
