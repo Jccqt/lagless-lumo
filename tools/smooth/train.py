@@ -21,8 +21,9 @@ from astext import write
 from model import ASIDE, PICTURES, Mix, aside, false_edges, fluid, saved, today
 from today import GATE, smooth
 
-# How many channels, then: with the clue of covers, and looking further out. "more" has neither.
-VERSIONS = ["c16-covers-wide", "c8-covers-wide", "c16-covers", "c8-covers", "c16-wide", "c16-more"]
+# How many channels, then: with the clue of covers, looking further out, three layers instead of two, and the same again
+# with another start, to see how much is luck. "more" has none of them. The most useful ones come first.
+VERSIONS = ["c16-covers-wide", "c8-covers-wide", "c16-covers-wide-again", "c8-covers-wide-again", "c16-covers-wide-deep", "c16-wide"]
 EDGES = 2
 PIECE, PIECES = 384, 4  # to learn from: this many squares of this size from every triple, so many more triples fit
 BEFORE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models")
@@ -121,7 +122,7 @@ def fit(net, items, steps, batch, size, seed, edges):
         loss.backward()
         opt.step()
         plan.step()
-        if step % max(1, steps // 4) == 0:
+        if step % max(1, steps // 10) == 0:
             print(f"step {step}: {loss.item():.5f}, {time.time() - start:.0f} s", flush=True)
     print(f"done in {time.time() - start:.0f} s", flush=True)
 
@@ -146,10 +147,10 @@ def main():
     a.add_argument("--film", default="", help="a 60 fps film, or leave it out")
     a.add_argument("--film-parts", type=float, nargs=4, default=(15, 400, 420, 580), help="learn from, to, test from, to (seconds)")
     a.add_argument("--out", required=True)
-    a.add_argument("--steps", type=int, default=24000)
-    a.add_argument("--count", type=int, default=200, help="triples to learn from, for each source")
-    a.add_argument("--fast", type=int, default=200, help="more triples to learn from, with large things that move fast")
-    a.add_argument("--film-count", type=int, default=160, help="triples to learn from in the film")
+    a.add_argument("--steps", type=int, default=60000)
+    a.add_argument("--count", type=int, default=240, help="triples to learn from, for each source")
+    a.add_argument("--fast", type=int, default=320, help="more triples to learn from, with large things that move fast")
+    a.add_argument("--film-count", type=int, default=240, help="triples to learn from in the film")
     a.add_argument("--tests", type=int, default=16, help="triples to test on, for each source")
     a.add_argument("--batch", type=int, default=8)
     a.add_argument("--versions", nargs="+", default=VERSIONS)
@@ -185,13 +186,14 @@ def main():
     print("\n".join(table), flush=True)
     small = {}
     for name in o.versions:
-        torch.manual_seed(o.seed)
         channels, *more = name.split("-")
+        seed = o.seed + ("again" in more)
+        torch.manual_seed(seed)
         channels = int(channels[1:])
-        options = {"channels": channels, "layers": 2, "moves": False, "aside": True, "covers": "covers" in more, "wide": "wide" in more}
+        options = {"channels": channels, "layers": 3 if "deep" in more else 2, "moves": False, "aside": True, "covers": "covers" in more, "wide": "wide" in more}
         net = Mix(**options).to(o.device)
         print(f"\n=== {name}, {sum(p.numel() for p in net.parameters())} numbers", flush=True)
-        fit(net, items, o.steps, o.batch, 288, o.seed, EDGES)
+        fit(net, items, o.steps, o.batch, 288, seed, EDGES)
         results = {n: score(net, t) for n, t in tests.items()}
         table += [line(name, n, r) for n, r in results.items()]
         print("\n".join(table[-len(tests):]), flush=True)
@@ -200,12 +202,10 @@ def main():
         # Remember it with its size and its average score.
         small[name] = (channels, sum(r[0] for r in results.values()) / len(results),
                        write(name, options, {k: v.cpu().numpy() for k, v in net.state_dict().items()}))
+        print(f"\nKept here in case the run stops early:\n{small[name][2]}", flush=True)
         for n, t in tests.items():
             picture(net, t[:4], os.path.join(o.out, f"{name}-{n.replace(' ', '-')}.png"))
     best = [max((n for n in small if small[n][0] == size), key=lambda n: small[n][1]) for size in sorted({v[0] for v in small.values()})]
-    rest = [small[n][2] for n in small if n not in best]
-    if rest:
-        print("\n##### THE OTHER MODELS, only needed if Claude asks for them #####\n" + "\n".join(rest), flush=True)
     text = "\n".join(table) + "\n\n" + "\n".join(small[n][2] for n in best)
     print("\n##### COPY FROM HERE TO THE END #####\n" + text + "\n##### END #####", flush=True)
     with open(os.path.join(o.out, "results.txt"), "w") as f:

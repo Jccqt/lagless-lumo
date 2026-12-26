@@ -18,6 +18,7 @@ what the real pictures hold, and before training it does exactly what the rules 
   them on a graphics card.
 - `judge.py` compares trained models with both looks Smooth mode has, and with rules that need no network.
 - `still.py` tests safer rules for pixels that count as still.
+- `clue.py` tests which clue knows the right one of two pictures, without training.
 - `limit.py` asks how much better any model could get with more pictures to choose from, without training.
 - `front.py` tests what happens just ahead of a moving character when the camera stands still.
 - `check.py` tests all of it on pictures with known answers. GitHub runs it on every push that changes this folder.
@@ -248,6 +249,43 @@ powershell -ExecutionPolicy Bypass -File tools\smooth\time.ps1
 For each model, read "more than the app needs today". The target is about 0.9 ms, so that all of Smooth mode stays within 4.0 ms.
 That time decides which size is worth more training. A model becomes a Labs option, off by default, only if it fits
 and looks better in a real game.
+
+**What holds round 4 back** (all simulated). `clue.py` looks beside moving things, at places where the two extra pictures are
+needed and only one of them is right. A coin flip gets 50%
+([GitHub run](https://github.com/Jccqt/lagless-lumo/commit/9cbe9bddc26b0503eacbd6c38047a9dc968f4554/checks)):
+
+| Picks the right one | Game scenes | Large, fast things | Film |
+| --- | ---: | ---: | ---: |
+| `c16-l2-aside-edges` | 57% | 61% | 64% |
+| New clue | 68% | 67% | 49% |
+| New clue, on the half where it is surest | 84% | 81% | 45% |
+
+The new clue asks whether a picture shows something that follows the nearby trusted motion of the thing in the way. If so, that
+picture has the place covered. Film has only 22 such places per picture, too few to say much.
+
+Eight short trainings on GitHub's processors, two starts each (1,500 steps, 48 scenes, no film; small models)
+([first](https://github.com/Jccqt/lagless-lumo/actions/runs/52023963340),
+[second](https://github.com/Jccqt/lagless-lumo/actions/runs/52024340635)):
+
+| | Game scenes | Large, fast things |
+| --- | ---: | ---: |
+| As round 4 | 31.12, 31.19 dB | 30.48, 30.68 dB |
+| With the clue | 30.94, 30.98 dB | 30.47, 30.62 dB |
+| Looking further out | 31.20, 31.42 dB | 30.59, 30.71 dB |
+| **Both** | 31.22, 31.56 dB | 30.74, 30.93 dB |
+
+Only both together help more than another start changes.
+
+**Fifth training run: ready, not run yet.** A long one, about two hours on an L4: 60,000 steps instead of 12,000 and 800 groups of
+three pictures instead of 186. Both sizes have the clue and look further out, with two starts each. One more has three layers,
+and one lacks the clue. The bar, on scenes no run has used before, against `c16-l2-mix-2` in the same GitHub run:
+
+1. Large, fast things: at least 0.3 dB more, no more false edges than the fluid look, and no blocky pieces to see.
+   It also has to beat `c16-l2-aside-edges` there.
+2. Game scenes, new scenes backwards and film: at most 0.1 dB lower.
+3. Specks and wrong still text: no more than the fluid look.
+
+`mix.hlsl` does not have the new clue yet. It costs a second search for a nearby motion and a few more reads at 1/4 size.
 
 ## Still open
 
