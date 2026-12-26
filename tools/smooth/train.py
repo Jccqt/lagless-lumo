@@ -4,7 +4,8 @@
 
 Learns from scenes made of Digimon screenshots and the first part of the film.
 Tested on scenes made of Final Fantasy screenshots and the last part of the film.
-Round 3 adds scenes with large things that move fast, where the round 2 model could fall apart.
+Some scenes have large things that move fast, where the round 2 model could fall apart. Round 4 gives the
+model two more pictures to choose from there (aside in model.py).
 """
 import argparse
 import os
@@ -17,15 +18,15 @@ from PIL import Image
 
 import data
 from astext import write
-from model import PICTURES, Mix, false_edges, fluid, saved, today
+from model import ASIDE, PICTURES, Mix, aside, false_edges, fluid, saved, today
 from today import GATE, smooth
 
-# name, channels, layers, extra cost for false edges. The sizes are those of round 2, so mix.hlsl still fits.
-VERSIONS = [("c16-l2-mix-3", 16, 2, 0), ("c8-l2-mix-3-edges", 8, 2, 2),
-            ("c16-l2-mix-3-edges", 16, 2, 2), ("c8-l2-mix-3", 8, 2, 0)]
+# name, channels, layers, extra cost for false edges.
+VERSIONS = [("c16-l2-aside", 16, 2, 0), ("c8-l2-aside-edges", 8, 2, 2),
+            ("c16-l2-aside-edges", 16, 2, 2), ("c8-l2-aside", 8, 2, 0)]
 BEFORE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models", "c16-l2-mix-2.txt")
-WHOLE = PICTURES + ("answer",)
-SMALL = ("trust", "marks", "fit", "before")
+WHOLE = PICTURES + ASIDE + ("answer",)
+SMALL = ("trust", "marks", "fit", "before", "differ")
 
 
 def prepare(triples, device, keep_all):
@@ -38,7 +39,7 @@ def prepare(triples, device, keep_all):
         if s["share"] > GATE or (not keep_all and s["still"].float().mean() > 0.97):
             skipped += 1
             continue
-        s["answer"] = m
+        s.update(aside(a, b, s), answer=m)
         one = {n: (s[n].clamp(0, 1) * 255).round().to(torch.uint8) for n in WHOLE}
         one.update({n: s[n].half() for n in SMALL}, still=s["still"])
         out.append(one)
@@ -140,9 +141,9 @@ def main():
     a.add_argument("--film-parts", type=float, nargs=4, default=(15, 400, 420, 580), help="learn from, to, test from, to (seconds)")
     a.add_argument("--out", required=True)
     a.add_argument("--steps", type=int, default=12000)
-    a.add_argument("--count", type=int, default=100, help="triples to learn from, for each source")
-    a.add_argument("--fast", type=int, default=60, help="more triples to learn from, with large things that move fast")
-    a.add_argument("--tests", type=int, default=24, help="triples to test on, for each source")
+    a.add_argument("--count", type=int, default=80, help="triples to learn from, for each source")
+    a.add_argument("--fast", type=int, default=40, help="more triples to learn from, with large things that move fast")
+    a.add_argument("--tests", type=int, default=16, help="triples to test on, for each source")
     a.add_argument("--batch", type=int, default=8)
     a.add_argument("--versions", type=int, default=len(VERSIONS), help="only the first few versions")
     a.add_argument("--device", default="cuda")
@@ -177,13 +178,13 @@ def main():
     small = {}
     for name, channels, layers, edges in VERSIONS[: o.versions]:
         torch.manual_seed(0)
-        net = Mix(channels, layers, False).to(o.device)
+        net = Mix(channels, layers, False, True).to(o.device)
         print(f"\n=== {name}, {sum(p.numel() for p in net.parameters())} numbers", flush=True)
         fit(net, items, o.steps, o.batch, 256, 0, edges)
         results = {n: score(net, t) for n, t in tests.items()}
         table += [line(name, n, r) for n, r in results.items()]
         print("\n".join(table[-len(tests):]), flush=True)
-        options = {"channels": channels, "layers": layers, "moves": False}
+        options = {"channels": channels, "layers": layers, "moves": False, "aside": True}
         torch.save({"options": options, "weights": net.state_dict(),
                     "unseen": results}, os.path.join(o.out, name + ".pt"))
         # Remember it with its size and its average score.
