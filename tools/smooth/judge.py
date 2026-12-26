@@ -11,17 +11,11 @@ import torch.nn.functional as F
 from PIL import Image
 
 import data
-from model import RULES, bright, fluid, saved, today
+from model import RULES, false_edges, fluid, saved, steps, today
 from train import load, prepare
 
 
 DRAWN = ("moved everywhere", "middle one")
-
-
-def steps(p):
-    """How strong the edges are at each pixel."""
-    b = F.pad(bright(p), (0, 1, 0, 1), mode="replicate")
-    return (b[:, :, :-1, 1:] - b[:, :, :-1, :-1]).abs() + (b[:, :, 1:, :-1] - b[:, :, :-1, :-1]).abs()
 
 
 def main():
@@ -32,6 +26,7 @@ def main():
     a.add_argument("--part", type=float, nargs=2, default=(420, 580))
     a.add_argument("--count", type=int, default=6)
     a.add_argument("--seed", type=int, default=12, help="which game scenes to make")
+    a.add_argument("--fast", action="store_true", help="game scenes with large things that move fast")
     a.add_argument("--backwards", action="store_true", help="swap the older and newer picture: a fair model gains as much")
     a.add_argument("--out", required=True)
     a.add_argument("--device", default="cpu")
@@ -44,13 +39,14 @@ def main():
     if o.film:
         source, triples = "film", data.film(o.film, *o.part, o.count, 11)
     else:
-        source, triples = "game scenes", data.scenes(os.path.join(o.pictures, "final-fantasy-resonance"), o.count, o.seed, o.device)
+        source = "fast scenes" if o.fast else "game scenes"
+        triples = data.scenes(os.path.join(o.pictures, "final-fantasy-resonance"), o.count, o.seed, o.device, o.fast)
     if o.backwards:
         source, triples = source + " backwards", ((c, b, a) for a, b, c in triples)
     with torch.no_grad():
         items, skipped = prepare(triples, o.device, True)
         print(f"{source}: {len(items)} pictures, {skipped} left out")
-        rows, sheet = {n: [] for n in ways}, []
+        rows, false, sheet = {n: [] for n in ways}, {n: [] for n in ways}, []
         for i in items:
             s = load([i])
             marked = (F.interpolate(s["marks"], scale_factor=4) > 0.1) & ~s["still"]
@@ -60,6 +56,7 @@ def main():
             goal = steps(s["answer"])
             for n, p in shown.items():
                 off = ((p - s["answer"]) ** 2).mean(1, keepdim=True)
+                false[n].append((false_edges(p, s["answer"]) * 255 > 8).float().mean().item())
                 rows[n].append([off[m].mean().item() if m.sum() > 2000 else np.nan for m in places.values()]
                                + [(steps(p)[marked].mean() / goal[marked].mean()).item() if marked.sum() > 2000 else np.nan])
             # The piece where the fluid look is furthest off, then where the model is, then where the model loses most to it.
@@ -69,11 +66,11 @@ def main():
                 y, x = (v * 20 for v in divmod(int(worst.argmax()), worst.shape[1]))
                 sheet.append(torch.cat([p[0, :, y: y + 200, x: x + 260] for p in
                                         (shown["clean look"], shown["fluid look"], *(shown[n] for n in DRAWN), *(shown[n] for n in nets), s["answer"])], 2))
-        print(f"{'dB in each kind of place':24}" + "".join(f"{p:>9}" for p in places) + "   edges in marked places")
+        print(f"{'dB in each kind of place':24}" + "".join(f"{p:>9}" for p in places) + "   edges in marked places, false edges per million pixels")
         for n, r in rows.items():
             r = np.array(r, dtype=float)
             db = [-10 * np.log10(np.nanmean(c)) for c in r[:, :-1].T]
-            print(f"{n:24}" + "".join(f"{v:9.2f}" for v in db) + f"   {np.nanmean(r[:, -1]):.2f} of the answer's")
+            print(f"{n:24}" + "".join(f"{v:9.2f}" for v in db) + f"   {np.nanmean(r[:, -1]):.2f} of the answer's, {np.mean(false[n]) * 1e6:.0f}")
         for n in (*RULES, *nets):
             gain = [10 * np.log10(f[0] / m[0]) for f, m in zip(rows["fluid look"], rows[n]) if f[0] and m[0]]
             print(f"{n} against the fluid look, picture by picture: better on {sum(g > 0 for g in gain)} of {len(gain)}, "

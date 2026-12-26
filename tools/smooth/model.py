@@ -6,8 +6,10 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from astext import read
+from today import sample, spots
 
 PICTURES = ("blend", "older", "newer", "real")
+ASIDE = ("aside_older", "aside_newer")  # the same two, moved like the other side of a nearby edge
 CLUES = 9
 
 
@@ -15,13 +17,61 @@ def bright(p):
     return p[:, :1] * 0.2126 + p[:, 1:2] * 0.7152 + p[:, 2:3] * 0.0722
 
 
-def clues(s):
-    """What the model looks at, at 1/4 size. s holds batches of today.smooth's results."""
+def steps(p):
+    """How strong the edges are at each pixel."""
+    b = F.pad(bright(p), (0, 1, 0, 1), mode="replicate")
+    return (b[:, :, :-1, 1:] - b[:, :, :-1, :-1]).abs() + (b[:, :, 1:, :-1] - b[:, :, :-1, :-1]).abs()
+
+
+def false_edges(p, answer):
+    """How much stronger each edge is than any the answer has within two pixels. Broken-up pieces show up here."""
+    return F.relu(steps(p) - F.max_pool2d(steps(answer), 5, 1, 2))
+
+
+def moved(a, b, v):
+    """Both real pictures moved halfway by v [2,h,w], in full-size pixels."""
+    y, x = (g + 0.5 for g in spots(*a.shape[1:], a))
+    return sample(a, x - v[0] / 2, y - v[1] / 2), sample(b, x + v[0] / 2, y + v[1] / 2)
+
+
+def full(v, by, size):
+    y, x = (g + 0.5 for g in spots(*size, v))
+    return sample(v, x / by, y / by)
+
+
+def other(v, trust):
+    """The trusted motion within 96 pixels that differs most from the motion here: the other side of an edge."""
+    best, most = v.clone(), torch.full_like(v[:1], 2.0)
+    h, w = v.shape[1:]
+    y, x = (g.long() for g in spots(h, w, v))
+    for far in (4, 8, 16, 24):
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)):
+            jy, jx = (y + dy * far).clamp(0, h - 1), (x + dx * far).clamp(0, w - 1)
+            there, sure = v[:, jy, jx], trust[:, jy, jx] > 0.7
+            off = (there - v).norm(dim=0, keepdim=True)
+            take = sure & (off > most)
+            best, most = torch.where(take, there, best), torch.where(take, off, most)
+    return best
+
+
+def aside(a, b, s):
+    """Two more pictures to choose from. Around a moving character, the background follows the motion a bit further out."""
+    v = other(s["motion"], s["trust"])
+    older, newer = moved(a, b, full(v, 4, a.shape[1:]))
+    return {"aside_older": older, "aside_newer": newer, "differ": ((v - s["motion"]).norm(dim=0, keepdim=True) / 32).clamp(0, 2)}
+
+
+def clues(s, more=False):
+    """What the model looks at, at 1/4 size. s holds batches of today.smooth's results. more: with the pictures of aside."""
     small = lambda name: F.avg_pool2d(bright(s[name]), 4)
     blend, older, newer, real = (small(n) for n in PICTURES)
     apart = F.avg_pool2d(bright((s["older"] - s["newer"]).abs()), 4)
-    return torch.cat([blend - 0.5, older - blend, newer - blend, real - blend, s["before"] - blend,
-                      apart, s["trust"], s["marks"], (s["fit"] / 64).clamp(0, 2)], 1)
+    seen = [blend - 0.5, older - blend, newer - blend, real - blend, s["before"] - blend,
+            apart, s["trust"], s["marks"], (s["fit"] / 64).clamp(0, 2)]
+    if more:
+        seen += [small(n) - blend for n in ASIDE]
+        seen += [F.avg_pool2d(bright((s[ASIDE[0]] - s[ASIDE[1]]).abs()), 4), s["differ"]]
+    return torch.cat(seen, 1)
 
 
 def larger(p):
@@ -73,16 +123,18 @@ RULES = {
 
 class Mix(nn.Module):
     """A few small layers at 1/4 size. They change how much each picture counts and,
-    with moves, shift the older and newer one by up to 8 pixels. It can only show what
+    with moves, shift the older and newer one by up to 8 pixels. With aside, there are
+    two more pictures to choose from. It can only show what
     the real pictures hold, and before training it does what the app does today."""
 
-    def __init__(self, channels=16, layers=2, moves=True):
+    def __init__(self, channels=16, layers=2, moves=True, aside=False):
         super().__init__()
         conv = lambda a, b: nn.Conv2d(a, b, 3, padding=1, padding_mode="replicate")
-        self.moves = moves
-        self.first = conv(CLUES, channels)
+        assert not (moves and aside)
+        self.moves, self.aside = moves, aside
+        self.first = conv(CLUES + 4 * aside, channels)
         self.mid = nn.ModuleList(conv(channels, channels) for _ in range(layers))
-        self.last = conv(channels, 8 if moves else 4)
+        self.last = conv(channels, 8 if moves else 6 if aside else 4)
         nn.init.zeros_(self.last.weight)
         nn.init.zeros_(self.last.bias)
 
@@ -95,7 +147,7 @@ class Mix(nn.Module):
 
     def forward(self, s, small=None):
         """small: changes worked out elsewhere, to compare the app's shaders with this."""
-        out = larger(self.small(clues(s)) if small is None else small)
+        out = larger(self.small(clues(s, self.aside)) if small is None else small)
         pictures = [s[n] for n in PICTURES]
         if self.moves:
             _, _, h, w = out.shape
@@ -105,7 +157,11 @@ class Mix(nn.Module):
             for i, d in ((1, shift[:, :2]), (2, shift[:, 2:])):
                 grid = torch.stack([2 * (x + d[:, 0]) / w - 1, 2 * (y + d[:, 1]) / h - 1], -1)
                 pictures[i] = F.grid_sample(pictures[i], grid, padding_mode="border", align_corners=False)
-        k = torch.softmax(torch.log(shares(s) + 1e-3) + out[:, :4], 1)
+        share = shares(s)
+        if self.aside:
+            pictures += [s[n] for n in ASIDE]
+            share = torch.cat([share, torch.zeros_like(share[:, :2])], 1)
+        k = torch.softmax(torch.log(share + 1e-3) + out[:, :len(pictures)], 1)
         return finish(s, sum(k[:, i: i + 1] * p for i, p in enumerate(pictures)))
 
 

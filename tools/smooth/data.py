@@ -52,8 +52,9 @@ def blob(y, x, size, r_seed):
     return (edge - far + 0.5).clamp(0, 1)
 
 
-def scene(shots, r, device, times=(-0.5, 0.0, 0.5), camera=True):
-    """One made-up scene. Returns its picture at every time: older, middle and newer unless told otherwise."""
+def scene(shots, r, device, times=(-0.5, 0.0, 0.5), camera=True, fast=False):
+    """One made-up scene. Returns its picture at every time: older, middle and newer unless told otherwise.
+    fast: with one to three large things that move fast, like a character close to the camera."""
     pick = lambda: r.choice(shots).to(device).float() / 255
     y, x = (g + 0.5 for g in spots(H, W, torch.zeros(1, device=device)))
     back, zoom = pick(), r.uniform(1.1, 1.4)
@@ -62,10 +63,10 @@ def scene(shots, r, device, times=(-0.5, 0.0, 0.5), camera=True):
     if not camera:
         pan, grow = (0, 0), 0
     movers = []
-    for _ in range(r.randint(1, 6)):
-        size = r.uniform(50, 420)
+    for _ in range(r.randint(1, 3) if fast else r.randint(1, 6)):
+        size = r.uniform(250, 600) if fast else r.uniform(50, 420)
         movers.append(dict(look=pick(), size=size, seed=r.random(), at=(r.uniform(0, W), r.uniform(0, H)),
-                           by=(quick(70), quick(40)), turn=r.uniform(-0.08, 0.08), grow=r.uniform(-0.04, 0.04),
+                           by=(r.uniform(30, 90) * r.choice((-1, 1)), r.uniform(-50, 50)) if fast else (quick(70), quick(40)), turn=r.uniform(-0.08, 0.08), grow=r.uniform(-0.04, 0.04),
                            cut=(r.uniform(size, W - size), r.uniform(size, H - size))))
     glows = [dict(at=(r.uniform(0, W), r.uniform(0, H)), by=(quick(50), quick(50)), size=r.uniform(10, 160),
                   light=(r.uniform(0, 0.9), r.uniform(0, 0.9)), colour=[r.uniform(0.3, 1) for _ in range(3)])
@@ -98,7 +99,7 @@ def scene(shots, r, device, times=(-0.5, 0.0, 0.5), camera=True):
     return tuple(out)
 
 
-def scenes(folder, count, seed, device):
+def scenes(folder, count, seed, device, fast=False):
     shots, r = screenshots(folder), random.Random(seed)
     for _ in range(count):
-        yield scene(shots, r, device)
+        yield scene(shots, r, device, fast=fast)

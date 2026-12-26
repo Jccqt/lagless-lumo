@@ -5,7 +5,7 @@ import sys
 import torch
 
 import data
-from model import Mix, today
+from model import Mix, other, today
 from today import sample, smooth, spots
 from train import load, prepare
 
@@ -29,8 +29,13 @@ def main():
         db = lambda p: -10 * torch.log10(((p - whole["answer"]) ** 2)[..., 40:-40, 40:-40].mean()).item()
         print(f"newer picture {db(whole['real']):.1f} dB, Smooth mode {db(today(whole)):.1f} dB")
         assert db(today(whole)) > db(whole["real"]) + 6
-        for moves in (False, True):
-            off = (Mix(8, 1, moves)(whole) - today(whole)).abs()
+        # Left half moves by 20, right half stands still. Near the edge, each side should be offered the other's motion.
+        v = torch.zeros(2, 60, 80)
+        v[0, :, :40] = 20
+        swapped = other(v, torch.ones(1, 60, 80))
+        assert torch.equal(swapped[0, 30, 30:50], 20 - v[0, 30, 30:50]) and torch.equal(swapped[0, 30, :10], v[0, 30, :10])
+        for how in ((False, False), (True, False), (False, True)):
+            off = (Mix(8, 1, *how)(whole) - today(whole)).abs()
             print(f"untrained model against today: {off.mean() * 255:.3f} levels on average")
             assert off.mean() * 255 < 0.2
         older, middle, newer = data.scene(shots[:3], random.Random(3), "cpu")
