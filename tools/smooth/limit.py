@@ -13,7 +13,7 @@ import torch
 import torch.nn.functional as F
 
 import data
-from model import PICTURES, fluid, full, moved, other, saved
+from model import ASIDE, PICTURES, aside, fluid, full, moved, saved
 from today import GATE, smooth
 
 SQUARE = 8
@@ -29,7 +29,7 @@ def pick(pictures, answer):
 
 def main():
     a = argparse.ArgumentParser()
-    a.add_argument("--model", required=True)
+    a.add_argument("--model", required=True, nargs="+")
     a.add_argument("--pictures", required=True)
     a.add_argument("--film", default="")
     a.add_argument("--part", type=float, nargs=2, default=(420, 580))
@@ -37,7 +37,7 @@ def main():
     a.add_argument("--count", type=int, default=8)
     a.add_argument("--seed", type=int, default=700)
     o = a.parse_args()
-    (name, net), = saved([o.model]).items()
+    nets = saved(o.model)
     triples = data.film(o.film, *o.part, o.count, 21) if o.film else data.scenes(
         os.path.join(o.pictures, "final-fantasy-resonance"), o.count, o.seed, "cpu", o.fast)
     rows, r = {}, torch.Generator().manual_seed(0)
@@ -49,12 +49,12 @@ def main():
                 continue
             size = a.shape[1:]
             v, blocks = full(s["motion"], 4, size), full(s["block"], 2, size)
-            aside = full(other(s["motion"], s["trust"]), 4, size)
+            s.update(aside(a, b, s))
             wrong = v + full(torch.randn(2, size[0] // 32 + 1, size[1] // 32 + 1, generator=r) * 12, 32, size)
             now = [s[n] for n in PICTURES]
-            more = {"block guess": moved(a, b, blocks), "other side": moved(a, b, aside), "wrong shift": moved(a, b, wrong)}
+            more = {"block guess": moved(a, b, blocks), "other side": [s[n] for n in ASIDE], "wrong shift": moved(a, b, wrong)}
             batch = {n: t[None] for n, t in s.items() if torch.is_tensor(t)}
-            shown = {"fluid look": fluid(batch)[0], name: net(batch)[0], "best of today's 4": pick(now, m)}
+            shown = {"fluid look": fluid(batch)[0], **{n: net(batch)[0] for n, net in nets.items()}, "best of today's 4": pick(now, m)}
             for n, two in more.items():
                 shown["and " + n] = pick(now + list(two), m)
             shown["and both"] = pick(now + [*more["block guess"], *more["other side"]], m)

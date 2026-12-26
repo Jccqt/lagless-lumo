@@ -81,11 +81,11 @@ jobs:
       - if: matrix.test == 'judge' || matrix.test == 'backwards' || matrix.test == 'fast'
         name: The trained models against both looks
         working-directory: tools/smooth
-        run: python judge.py --model models/c16-l2-mix-2.txt models/c16-l2-mix-3-edges.txt models/c8-l2-mix-3-edges.txt --count 12 ${{ matrix.test == 'backwards' && '--backwards --seed 300' || '' }} ${{ matrix.test == 'fast' && '--fast --seed 500' || '' }} --pictures ../../training/screenshots ${{ matrix.source == 'film' && '--film /tmp/film.mp4' || '' }} --out /tmp/judged
+        run: python judge.py --model models/c16-l2-mix-2.txt models/c16-l2-aside-edges.txt models/c16-l2-aside.txt models/c8-l2-aside-edges.txt models/c8-l2-aside.txt --count 12 ${{ matrix.test == 'backwards' && '--backwards --seed 300' || '' }} ${{ matrix.test == 'fast' && '--fast --seed 500' || '' }} --pictures ../../training/screenshots ${{ matrix.source == 'film' && '--film /tmp/film.mp4' || '' }} --out /tmp/judged
       - if: matrix.test == 'still'
         name: Which pixels are still
         working-directory: tools/smooth
-        run: python still.py --model models/c16-l2-mix-2.txt models/c16-l2-mix-3-edges.txt models/c8-l2-mix-3-edges.txt --pictures ../../training/screenshots ${{ matrix.source == 'film' && '--film /tmp/film.mp4' || '' }} --out /tmp/judged
+        run: python still.py --model models/c16-l2-mix-2.txt models/c16-l2-aside-edges.txt models/c16-l2-aside.txt models/c8-l2-aside-edges.txt models/c8-l2-aside.txt --pictures ../../training/screenshots ${{ matrix.source == 'film' && '--film /tmp/film.mp4' || '' }} --out /tmp/judged
       - if: matrix.test == 'front'
         name: The front edge of a moving character
         working-directory: tools/smooth
@@ -93,7 +93,7 @@ jobs:
       - if: matrix.test == 'limit'
         name: What more pictures to choose from could give
         working-directory: tools/smooth
-        run: python limit.py --model models/c16-l2-mix-3-edges.txt --pictures ../../training/screenshots ${{ matrix.source == 'film' && '--film /tmp/film.mp4' || '' }} ${{ matrix.source == 'fast' && '--fast' || '' }}
+        run: python limit.py --model models/c16-l2-mix-2.txt models/c16-l2-aside-edges.txt --pictures ../../training/screenshots ${{ matrix.source == 'film' && '--film /tmp/film.mp4' || '' }} ${{ matrix.source == 'fast' && '--fast' || '' }}
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.test }}-${{ matrix.source }}
