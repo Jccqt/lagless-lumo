@@ -263,7 +263,8 @@ needed and only one of them is right. A coin flip gets 50%
 The new clue asks whether a picture shows something that follows the nearby trusted motion of the thing in the way. If so, that
 picture has the place covered. Film has only 22 such places per picture, too few to say much.
 
-Eight short trainings on GitHub's processors, two starts each (1,500 steps, 48 scenes, no film; small models)
+Short trainings on GitHub's processors, two starts each (1,500 steps, 48 scenes, no film; small models). The rows with the
+clue come from the second run. The first run had an earlier form of it, which did about as well
 ([first](https://github.com/Jccqt/lagless-lumo/actions/runs/52023963340),
 [second](https://github.com/Jccqt/lagless-lumo/actions/runs/52024340635)):
 
@@ -274,7 +275,8 @@ Eight short trainings on GitHub's processors, two starts each (1,500 steps, 48 s
 | Looking further out | 31.20, 31.42 dB | 30.59, 30.71 dB |
 | **Both** | 31.22, 31.56 dB | 30.74, 30.93 dB |
 
-Only both together help more than another start changes.
+Both together gave the most: about 0.25 dB on large, fast things. Another start alone changes up to 0.35 dB, so this is a
+good sign and not proof.
 
 **Fifth training run: ready, not run yet.** A long one, about two hours on an L4: 60,000 steps instead of 12,000 and 800 groups of
 three pictures instead of 186. Both sizes have the clue and look further out, with two starts each. One more has three layers,

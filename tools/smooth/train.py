@@ -25,7 +25,7 @@ from today import GATE, smooth
 # with another start, to see how much is luck. "more" has none of them. The most useful ones come first.
 VERSIONS = ["c16-covers-wide", "c8-covers-wide", "c16-covers-wide-again", "c8-covers-wide-again", "c16-covers-wide-deep", "c16-wide"]
 EDGES = 2
-PIECE, PIECES = 384, 4  # to learn from: this many squares of this size from every triple, so many more triples fit
+PIECE, PIECES = 384, 3  # to learn from: this many squares of this size from every triple, so many more triples fit
 BEFORE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models")
 WHOLE = PICTURES + ASIDE + ("answer",)
 SMALL = ("trust", "marks", "fit", "before", "differ", "covers")
