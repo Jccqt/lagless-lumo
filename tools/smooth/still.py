@@ -41,6 +41,12 @@ def rules(older, newer, s):
     """Every rule says which pixels to copy. older and newer are the two real pictures."""
     same = ((bright(older) - bright(newer)).abs() * 255 < 2).float()
     colour = same * ((older - newer).abs().amax(1, keepdim=True) * 255 < 6).float()
+    now = colour * (around(colour, 1, "mean") > 5.5 / 9).float()
+    # Something passed over a flat panel: both real pictures show the panel, but the moved ones agree on something else.
+    agree = (s["older"] - s["newer"]).abs().amax(1, keepdim=True) * 255
+    differ = ((s["older"] + s["newer"]) / 2 - newer).abs().amax(1, keepdim=True) * 255
+    trust = F.interpolate(s["trust"], scale_factor=4, mode="bilinear")
+    passing = lambda least, off: ((trust > least) & (agree < off) & (differ > 2 * off)).float()
     return {
         "brightness only": same,
         "never": torch.zeros_like(same),
@@ -49,14 +55,15 @@ def rules(older, newer, s):
         "6 of 3x3": same * (around(same, 1, "mean") > 5.5 / 9).float(),
         "all of 5x5": around(same, 2, "all"),
         "15 of 5x5": same * (around(same, 2, "mean") > 14.5 / 25).float(),
-        "today": colour * (around(colour, 1, "mean") > 5.5 / 9).float(),
+        "today": now,
+        **{f"today, passing {least} {off}": now * (1 - passing(least, off)) for least in (0.25, 0.5, 0.8) for off in (8, 16)},
         "colour, 15 of 5x5": colour * (around(colour, 2, "mean") > 14.5 / 25).float(),
     }
 
 
 def main():
     a = argparse.ArgumentParser()
-    a.add_argument("--model", nargs="+", default=["models/c16-l2-mix.txt"], help="tested with today's rule only")
+    a.add_argument("--model", nargs="+", default=["models/c16-l2-mix.txt"], help="the first one is also tested with the changes to today's rule")
     a.add_argument("--pictures", required=True)
     a.add_argument("--film", default="")
     a.add_argument("--part", type=float, nargs=2, default=(420, 540))
@@ -86,7 +93,7 @@ def main():
             shown = {}
             for look_name, way in (("clean", today), ("fluid", fluid), *nets.items()):
                 for rule, still in chosen.items():
-                    if look_name in nets and rule != "today":
+                    if look_name in nets and not (rule.startswith("today") and look_name == name or rule == "today"):
                         continue
                     p = way({**s, "still": still > 0.5}).clamp(0, 1)
                     shown[look_name, rule] = p
@@ -104,10 +111,10 @@ def main():
             sheet.append(torch.cat([p[0, :, y: y + 200, x: x + 260] for p in (
                 shown["clean", "today"], shown["fluid", "today"], *(shown[n, "today"] for n in (name, "moved everywhere", "middle one")), s["answer"])], 2))
     print(f"{'film' if o.film else 'game scenes'}: {used} pictures with still text on top")
-    print(f"{'look':20}{'rule':20}{'specks per million':>20}{'still text wrong':>18}{'beside text wrong':>19}{'dB':>8}")
+    print(f"{'look':20}{'rule':24}{'specks per million':>20}{'still text wrong':>18}{'beside text wrong':>19}{'dB':>8}")
     for (name, rule), r in rows.items():
         r = np.mean(r, 0)
-        print(f"{name:20}{rule:20}{r[0]:20.0f}{r[1]:18.2%}{r[2]:19.2%}{-10 * np.log10(r[3]):8.2f}")
+        print(f"{name:20}{rule:24}{r[0]:20.0f}{r[1]:18.2%}{r[2]:19.2%}{-10 * np.log10(r[3]):8.2f}")
     Image.fromarray((torch.cat(sheet, 1) * 255).round().byte().permute(1, 2, 0).numpy()).save(os.path.join(o.out, "still.png"))
 
 
