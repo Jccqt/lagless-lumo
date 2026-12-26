@@ -22,7 +22,7 @@ def steps(p):
 
 
 def false_edges(p, answer):
-    """How much stronger each edge is than any the answer has within two pixels. Blocky patches show up here."""
+    """How much stronger each edge is than any the answer has within two pixels. Broken-up pieces show up here."""
     return F.relu(steps(p) - F.max_pool2d(steps(answer), 5, 1, 2))
 
 

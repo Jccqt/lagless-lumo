@@ -26,7 +26,7 @@ def main():
     a.add_argument("--part", type=float, nargs=2, default=(420, 580))
     a.add_argument("--count", type=int, default=6)
     a.add_argument("--seed", type=int, default=12, help="which game scenes to make")
-    a.add_argument("--glows", action="store_true", help="game scenes with large moving glows")
+    a.add_argument("--fast", action="store_true", help="game scenes with large things that move fast")
     a.add_argument("--backwards", action="store_true", help="swap the older and newer picture: a fair model gains as much")
     a.add_argument("--out", required=True)
     a.add_argument("--device", default="cpu")
@@ -39,8 +39,8 @@ def main():
     if o.film:
         source, triples = "film", data.film(o.film, *o.part, o.count, 11)
     else:
-        source = "glow scenes" if o.glows else "game scenes"
-        triples = data.scenes(os.path.join(o.pictures, "final-fantasy-resonance"), o.count, o.seed, o.device, o.glows)
+        source = "fast scenes" if o.fast else "game scenes"
+        triples = data.scenes(os.path.join(o.pictures, "final-fantasy-resonance"), o.count, o.seed, o.device, o.fast)
     if o.backwards:
         source, triples = source + " backwards", ((c, b, a) for a, b, c in triples)
     with torch.no_grad():

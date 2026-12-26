@@ -4,7 +4,7 @@
 
 Learns from scenes made of Digimon screenshots and the first part of the film.
 Tested on scenes made of Final Fantasy screenshots and the last part of the film.
-Round 3 adds scenes with large moving glows, where the round 2 model could get blocky.
+Round 3 adds scenes with large things that move fast, where the round 2 model could fall apart.
 """
 import argparse
 import os
@@ -141,7 +141,7 @@ def main():
     a.add_argument("--out", required=True)
     a.add_argument("--steps", type=int, default=12000)
     a.add_argument("--count", type=int, default=100, help="triples to learn from, for each source")
-    a.add_argument("--glows", type=int, default=60, help="more triples to learn from, with large moving glows")
+    a.add_argument("--fast", type=int, default=60, help="more triples to learn from, with large things that move fast")
     a.add_argument("--tests", type=int, default=24, help="triples to test on, for each source")
     a.add_argument("--batch", type=int, default=8)
     a.add_argument("--versions", type=int, default=len(VERSIONS), help="only the first few versions")
@@ -154,11 +154,11 @@ def main():
     with torch.no_grad():
         items, skipped = prepare(data.scenes(game("digimon-story-time-stranger"), o.count, 1, o.device), o.device, False)
         print(f"scenes to learn from: {len(items)}, left out {skipped}, {time.time() - start:.0f} s", flush=True)
-        more, skipped = prepare(data.scenes(game("digimon-story-time-stranger"), o.glows, 5, o.device, True), o.device, False)
-        print(f"glow scenes to learn from: {len(more)}, left out {skipped}, {time.time() - start:.0f} s", flush=True)
+        more, skipped = prepare(data.scenes(game("digimon-story-time-stranger"), o.fast, 5, o.device, True), o.device, False)
+        print(f"fast scenes to learn from: {len(more)}, left out {skipped}, {time.time() - start:.0f} s", flush=True)
         items += more
-        tests = {name: prepare(data.scenes(game("final-fantasy-resonance"), o.tests, seed, o.device, glowing), o.device, True)[0]
-                 for name, seed, glowing in (("game scenes", 2, False), ("glow scenes", 6, True))}
+        tests = {name: prepare(data.scenes(game("final-fantasy-resonance"), o.tests, seed, o.device, fast), o.device, True)[0]
+                 for name, seed, fast in (("game scenes", 2, False), ("fast scenes", 6, True))}
         if o.film:
             more, skipped = prepare(data.film(o.film, *o.film_parts[:2], o.count, 3), o.device, False)
             print(f"film to learn from: {len(more)}, left out {skipped}, {time.time() - start:.0f} s", flush=True)
