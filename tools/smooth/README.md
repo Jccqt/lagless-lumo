@@ -20,7 +20,7 @@ what the real pictures hold, and before training it does exactly what the rules 
 - `front.py` tests what happens just ahead of a moving character when the camera stands still.
 - `check.py` tests all of it on pictures with known answers. GitHub runs it on every push that changes this folder.
 
-**To train:** open the [notebook on Google Colab](https://colab.research.google.com/github/Jccqt/lagless-lumo/blob/main/tools/smooth/colab.ipynb),
+**To train:** open the [notebook on Google Colab](https://colab.research.google.com/github/Jccqt/lagless-lumo/blob/feat/smooth-model-3/tools/smooth/colab.ipynb),
 pick the L4 GPU (or T4) under **Runtime > Change runtime type**, and choose **Runtime > Run all**.
 
 ## Where the pictures come from
@@ -141,14 +141,49 @@ scenes and the same film pictures played backwards. `still.py` on eight pictures
 - **On film, most of the gain needs no network.** Showing the two moved pictures half and half everywhere gets within 0.2 dB.
   On game scenes the best free rules get about half of the gain, and they add specks.
 - **Training again changed little.** The first model, judged with the fixed rule, scores within 0.1 dB of the new one.
-- **In the pictures,** characters, hair, menu text and leaves are clearly cleaner than in the fluid look. Large moving
-  glows can get blocky patches that the fluid look does not have. On the new scenes, 2 of 12 pictures were worse, by up to 2.5 dB.
+- **In the pictures,** characters, hair, menu text and leaves are clearly cleaner than in the fluid look. Some large
+  pieces get blocky patches that the fluid look does not have. Round 3 below found the cause. On the new scenes, 2 of 12 pictures were worse, by up to 2.5 dB.
 
 **The network runs as shaders.** On three game scenes (WARP), `mix.hlsl` and PyTorch given the same clues made pictures at most
 0.28 levels apart ([GitHub run](https://github.com/Jccqt/lagless-lumo/actions/runs/51798179765)). Whole pictures, where the
 motion search also differs a little, matched at 40.8 to 55.4 dB, and scored within 0.4 dB of each other against the answer.
 
-**Next:** time it on the GTX 1660 Ti. All of Smooth mode has to stay within 4.0 ms, which leaves about 0.9 ms for the
+**Third training run: planned, not run yet.** First, `judge.py` looked for what makes the second model blocky, on twelve
+new pictures of each kind ([glows](https://github.com/Jccqt/lagless-lumo/actions/runs/51959351061),
+[fast](https://github.com/Jccqt/lagless-lumo/actions/runs/51959820504)). A false edge is one more than 8 levels
+stronger than any the answer has within two pixels:
+
+| | Large glows | False edges per million | Large, fast things | False edges per million |
+| --- | ---: | ---: | ---: | ---: |
+| Fluid look | 26.68 dB | 1,469 | 28.82 dB | 2,352 |
+| `c16-l2-mix-2` | 29.31 dB | 1,400 | 30.59 dB | 2,453 |
+
+- **Glows are not the cause.** The model beat the fluid look on all twelve glow pictures, with fewer false edges.
+- **Large things that move fast are.** The model still scores higher on all twelve, but it has more false edges, and
+  several pictures show blocky pieces around the moving shape.
+
+So this run adds 60 such scenes to learn from. It trains both sizes of round 2, with and without an extra cost for false
+edges. The bar, set before the run and compared with the numbers of `c16-l2-mix-2` above:
+
+1. Large, fast things: at least 30.89 dB (0.3 more), at most 2,352 false edges (the fluid look), and no blocky pieces to see.
+2. Game scenes, new scenes backwards and film: at most 0.1 dB lower.
+3. Specks and wrong still text: no more than the fluid look.
+
+**Moving text with pieces missing is a different problem.** Where text slides over a plain panel, a pixel can be panel in
+both real pictures and text in between. The rule for still pixels then copies the panel over the text, after the model, so
+training cannot fix it. `still.py` tried leaving out pixels where both moved pictures agree on something else, on eight
+game scenes and eight film pictures ([GitHub run](https://github.com/Jccqt/lagless-lumo/actions/runs/51959786744)). Fluid look, game scenes:
+
+| Rule for a still pixel | Specks per million | Still text wrong | Picture |
+| --- | ---: | ---: | ---: |
+| In the app | 1,265 | 5.45% | 28.42 dB |
+| Less where trust is over 0.5, 16 levels | 1,207 | 5.60% | 28.54 dB |
+| Less where trust is over 0.8, 16 levels | 1,212 | 5.45% | 28.46 dB |
+| Never copy | 1,111 | 40.04% | 28.70 dB |
+
+The gain is small, and on film there is none, so the app keeps its rule for now.
+
+**After that:** time the model on the GTX 1660 Ti. All of Smooth mode has to stay within 4.0 ms, which leaves about 0.9 ms for the
 model. Only if it fits does it become a Labs option, off by default.
 
 ## Still open
