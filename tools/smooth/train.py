@@ -5,7 +5,7 @@
 Learns from scenes made of Digimon screenshots and the first part of the film.
 Tested on scenes made of Final Fantasy screenshots and the last part of the film.
 Some scenes have large things that move fast, where the round 2 model could fall apart. Round 5 learns from
-more pictures, and tells the model what is covered in which picture (hidden in model.py).
+more pictures, and gives the model a clue about which real picture is right beside a mover (covers in model.py).
 """
 import argparse
 import os
@@ -21,14 +21,13 @@ from astext import write
 from model import ASIDE, PICTURES, Mix, aside, false_edges, fluid, saved, today
 from today import GATE, smooth
 
-# name, channels, tells what is covered, looks further out. All have two layers and the extra cost for false edges.
-VERSIONS = [("c16-hides-wide", 16, True, True), ("c8-hides-wide", 8, True, True), ("c16-hides", 16, True, False),
-            ("c8-hides", 8, True, False), ("c16-wide", 16, False, True), ("c16-more", 16, False, False)]
+# How many channels, then: with the clue of covers, and looking further out. "more" has neither.
+VERSIONS = ["c16-covers-wide", "c8-covers-wide", "c16-covers", "c8-covers", "c16-wide", "c16-more"]
 EDGES = 2
 PIECE, PIECES = 384, 4  # to learn from: this many squares of this size from every triple, so many more triples fit
 BEFORE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models")
 WHOLE = PICTURES + ASIDE + ("answer",)
-SMALL = ("trust", "marks", "fit", "before", "differ", "hidden")
+SMALL = ("trust", "marks", "fit", "before", "differ", "covers")
 
 
 def place(item, size, r):
@@ -153,7 +152,8 @@ def main():
     a.add_argument("--film-count", type=int, default=160, help="triples to learn from in the film")
     a.add_argument("--tests", type=int, default=16, help="triples to test on, for each source")
     a.add_argument("--batch", type=int, default=8)
-    a.add_argument("--versions", type=int, default=len(VERSIONS), help="only the first few versions")
+    a.add_argument("--versions", nargs="+", default=VERSIONS)
+    a.add_argument("--seed", type=int, default=0, help="another start and order, to see how much is luck")
     a.add_argument("--device", default="cuda")
     o = a.parse_args()
     os.makedirs(o.out, exist_ok=True)
@@ -184,12 +184,14 @@ def main():
         table += [line(name, n, score(show, t)) for n, t in tests.items()]
     print("\n".join(table), flush=True)
     small = {}
-    for name, channels, hides, wide in VERSIONS[: o.versions]:
-        torch.manual_seed(0)
-        options = {"channels": channels, "layers": 2, "moves": False, "aside": True, "hides": hides, "wide": wide}
+    for name in o.versions:
+        torch.manual_seed(o.seed)
+        channels, *more = name.split("-")
+        channels = int(channels[1:])
+        options = {"channels": channels, "layers": 2, "moves": False, "aside": True, "covers": "covers" in more, "wide": "wide" in more}
         net = Mix(**options).to(o.device)
         print(f"\n=== {name}, {sum(p.numel() for p in net.parameters())} numbers", flush=True)
-        fit(net, items, o.steps, o.batch, 288, 0, EDGES)
+        fit(net, items, o.steps, o.batch, 288, o.seed, EDGES)
         results = {n: score(net, t) for n, t in tests.items()}
         table += [line(name, n, r) for n, r in results.items()]
         print("\n".join(table[-len(tests):]), flush=True)

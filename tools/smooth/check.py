@@ -5,7 +5,7 @@ import sys
 import torch
 
 import data
-from model import Mix, hidden, other, today
+from model import Mix, covers, other, today
 from today import sample, smooth, spots
 from train import load, prepare
 
@@ -34,13 +34,16 @@ def main():
         v[0, :, :40] = 20
         swapped = other(v, torch.ones(1, 60, 80))
         assert torch.equal(swapped[0, 30, 30:50], 20 - v[0, 30, 30:50]) and torch.equal(swapped[0, 30, :10], v[0, 30, :10])
-        # The left half covers the still right half. By half a step (10 pixels, 2.5 squares), the newer picture shows more of the
-        # left half and the older one less. So just right of the edge the newer picture is covered, and further out neither is.
-        first, second = hidden(v, swapped, torch.ones(1, 60, 80))[:, 30]
-        assert (first - second)[40:42].max() < -1 and (first - second)[46:].abs().max() == 0
-        # The other way round, the older picture is covered there.
-        first, second = hidden(-v, -swapped, torch.ones(1, 60, 80))[:, 30]
-        assert (first - second)[40:42].min() > 1
+        # A patch slides 24 pixels right over a still background. Just right of it only the older picture still shows the background.
+        ground, patch = shots[1][:, :240, :320].float() / 255, shots[2][:, :240, :160].float() / 255
+        a, b = ground.clone(), ground.clone()
+        a[:, :, :148] = patch[:, :, 12:]
+        b[:, :, 24:172] = patch[:, :, 12:]
+        here, away = torch.zeros(2, 60, 80), torch.zeros(2, 60, 80)
+        here[0] = 24
+        c = covers(a, b, here, away)[:, 10:50, 40:42].mean((1, 2))
+        print(f"follows the patch: older {c[0]:.3f}, newer {c[1]:.3f}")
+        assert c[1] < 0.01 < c[0]
         for how in ((False, False), (True, False), (False, True), (False, True, True, True)):
             off = (Mix(8, 1, *how)(whole) - today(whole)).abs()
             print(f"untrained model against today: {off.mean() * 255:.3f} levels on average")
