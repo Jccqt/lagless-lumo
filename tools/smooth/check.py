@@ -41,7 +41,7 @@ def main():
         b[:, :, 24:172] = patch[:, :, 12:]
         here, away = torch.zeros(2, 60, 80), torch.zeros(2, 60, 80)
         here[0] = 24
-        c = covers(a, b, here, away)[:, 10:50, 40:42].mean((1, 2))
+        c = covers(a, b, here, away, here)[:, 10:50, 40:42].mean((1, 2))
         print(f"follows the patch: older {c[0]:.3f}, newer {c[1]:.3f}")
         assert c[1] < 0.01 < c[0]
         for how in ((False, False), (True, False), (False, True), (False, True, True, True)):

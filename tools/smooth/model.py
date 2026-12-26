@@ -67,19 +67,21 @@ def follows(a, b, v, u, by):
     return out
 
 
-def covers(a, b, v, away):
+def covers(a, b, v, away, mover):
     """Beside a moving thing, one real picture often shows what the other has covered. This tells the two apart:
-    both numbers for the pictures of aside, and the difference for the older and newer one."""
+    both numbers for the pictures of aside, and the difference for the older and newer one. mover: the trusted motion
+    nearby that differs most from away. The motion right here, v, is often a poor guess beside an edge."""
     a, b = shrink(a, 4), shrink(b, 4)
     older, newer = follows(a, b, v, away, 4)
-    return torch.cat([*follows(a, b, away, v, 4), newer - older])
+    return torch.cat([*follows(a, b, away, mover, 4), newer - older])
 
 
 def aside(a, b, s):
     """Two more pictures to choose from. Around a moving character, the background follows the motion a bit further out."""
     v = other(s["motion"], s["trust"])
     older, newer = moved(a, b, full(v, 4, a.shape[1:]))
-    return {"aside_older": older, "aside_newer": newer, "covers": covers(a, b, s["motion"], v), "differ": ((v - s["motion"]).norm(dim=0, keepdim=True) / 32).clamp(0, 2)}
+    return {"aside_older": older, "aside_newer": newer, "covers": covers(a, b, s["motion"], v, other(v, s["trust"], s["motion"])),
+            "differ": ((v - s["motion"]).norm(dim=0, keepdim=True) / 32).clamp(0, 2)}
 
 
 def clues(s, more=False, covers=False):
