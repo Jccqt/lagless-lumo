@@ -9,6 +9,8 @@ import math
 import os
 import random
 import subprocess
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import torch
@@ -34,14 +36,22 @@ def screenshots(folder):
 def film(path, start, end, count, seed):
     """Yields (older, middle, newer) from places spread between start and end seconds."""
     r = random.Random(seed)
-    for i in range(count):
-        t = start + (end - start) * (i + r.random()) / count
-        raw = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{t:.3f}", "-i", path, "-frames:v", "5", "-f", "rawvideo",
-                              "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-"], stdout=subprocess.PIPE, check=True).stdout
-        if len(raw) < 5 * H * W * 3:
-            continue
-        p = torch.from_numpy(np.frombuffer(raw, np.uint8)[: 5 * H * W * 3].reshape(5, H, W, 3).copy()).permute(0, 3, 1, 2)
-        yield (p[1], p[2], p[3])
+
+    def read(t):
+        return subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{t:.3f}", "-i", path, "-frames:v", "5", "-f", "rawvideo",
+                               "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-"], stdout=subprocess.PIPE, check=True).stdout
+
+    # Four at a time, because finding a place in the film is slow. The order stays the same.
+    places = iter([start + (end - start) * (i + r.random()) / count for i in range(count)])
+    with ThreadPoolExecutor(4) as pool:
+        waiting = deque(pool.submit(read, t) for _, t in zip(range(4), places))
+        while waiting:
+            raw = waiting.popleft().result()
+            waiting.extend(pool.submit(read, t) for _, t in zip(range(1), places))
+            if len(raw) < 5 * H * W * 3:
+                continue
+            p = torch.from_numpy(np.frombuffer(raw, np.uint8)[: 5 * H * W * 3].reshape(5, H, W, 3).copy()).permute(0, 3, 1, 2)
+            yield (p[1], p[2], p[3])
 
 
 def blob(y, x, size, r_seed):

@@ -54,15 +54,32 @@ def other(v, trust):
     return best
 
 
+def hidden(v, away, trust):
+    """Which real picture has this spot covered by the thing beside it?
+    Looks up the motion half the difference between the two motions away, on both sides: 1 is the motion here, -1 the
+    motion away. First minus second: above 0, the older picture has it covered. Below 0, the newer one has."""
+    h, w = v.shape[1:]
+    y, x = (g + 0.5 for g in spots(h, w, v))
+    apart = v - away
+    size = (apart * apart).sum(0, keepdim=True)
+    out = []
+    for side in (1, -1):
+        px, py = x + side * apart[0] / 8, y + side * apart[1] / 8
+        like = (((sample(v, px, py) - away) * apart).sum(0, keepdim=True) / size.clamp(min=1)).clamp(0, 1)
+        out.append((2 * like - 1) * sample(trust, px, py) * (size > 4))
+    return torch.cat(out)
+
+
 def aside(a, b, s):
     """Two more pictures to choose from. Around a moving character, the background follows the motion a bit further out."""
     v = other(s["motion"], s["trust"])
     older, newer = moved(a, b, full(v, 4, a.shape[1:]))
-    return {"aside_older": older, "aside_newer": newer, "differ": ((v - s["motion"]).norm(dim=0, keepdim=True) / 32).clamp(0, 2)}
+    return {"aside_older": older, "aside_newer": newer, "hidden": hidden(s["motion"], v, s["trust"]), "differ": ((v - s["motion"]).norm(dim=0, keepdim=True) / 32).clamp(0, 2)}
 
 
-def clues(s, more=False):
-    """What the model looks at, at 1/4 size. s holds batches of today.smooth's results. more: with the pictures of aside."""
+def clues(s, more=False, hides=False):
+    """What the model looks at, at 1/4 size. s holds batches of today.smooth's results. more: with the pictures of aside.
+    hides: with what is covered in which picture."""
     small = lambda name: F.avg_pool2d(bright(s[name]), 4)
     blend, older, newer, real = (small(n) for n in PICTURES)
     apart = F.avg_pool2d(bright((s["older"] - s["newer"]).abs()), 4)
@@ -71,6 +88,8 @@ def clues(s, more=False):
     if more:
         seen += [small(n) - blend for n in ASIDE]
         seen += [F.avg_pool2d(bright((s[ASIDE[0]] - s[ASIDE[1]]).abs()), 4), s["differ"]]
+    if hides:
+        seen.append(s["hidden"])
     return torch.cat(seen, 1)
 
 
@@ -124,16 +143,16 @@ RULES = {
 class Mix(nn.Module):
     """A few small layers at 1/4 size. They change how much each picture counts and,
     with moves, shift the older and newer one by up to 8 pixels. With aside, there are
-    two more pictures to choose from. It can only show what
-    the real pictures hold, and before training it does what the app does today."""
+    two more pictures to choose from. hides adds the clue of hidden, and wide makes
+    every layer look further out. It can only show what the real pictures hold, and before training it does what the app does today."""
 
-    def __init__(self, channels=16, layers=2, moves=True, aside=False):
+    def __init__(self, channels=16, layers=2, moves=True, aside=False, hides=False, wide=False):
         super().__init__()
-        conv = lambda a, b: nn.Conv2d(a, b, 3, padding=1, padding_mode="replicate")
-        assert not (moves and aside)
-        self.moves, self.aside = moves, aside
-        self.first = conv(CLUES + 4 * aside, channels)
-        self.mid = nn.ModuleList(conv(channels, channels) for _ in range(layers))
+        conv = lambda a, b, far=1: nn.Conv2d(a, b, 3, padding=far, dilation=far, padding_mode="replicate")
+        assert not (moves and aside) and (aside or not hides)
+        self.moves, self.aside, self.hides = moves, aside, hides
+        self.first = conv(CLUES + 4 * aside + 2 * hides, channels)
+        self.mid = nn.ModuleList(conv(channels, channels, 2 ** (i + 1) if wide else 1) for i in range(layers))
         self.last = conv(channels, 8 if moves else 6 if aside else 4)
         nn.init.zeros_(self.last.weight)
         nn.init.zeros_(self.last.bias)
@@ -145,9 +164,16 @@ class Mix(nn.Module):
             f = F.relu(conv(f)) + f
         return self.last(f)
 
+    def choice(self, s, out):
+        """How much every picture counts at every pixel, from the network's changes at full size."""
+        share = shares(s)
+        if self.aside:
+            share = torch.cat([share, torch.zeros_like(share[:, :2])], 1)
+        return torch.softmax(torch.log(share + 1e-3) + out[:, :share.shape[1]], 1)
+
     def forward(self, s, small=None):
         """small: changes worked out elsewhere, to compare the app's shaders with this."""
-        out = larger(self.small(clues(s, self.aside)) if small is None else small)
+        out = larger(self.small(clues(s, self.aside, self.hides)) if small is None else small)
         pictures = [s[n] for n in PICTURES]
         if self.moves:
             _, _, h, w = out.shape
@@ -157,11 +183,9 @@ class Mix(nn.Module):
             for i, d in ((1, shift[:, :2]), (2, shift[:, 2:])):
                 grid = torch.stack([2 * (x + d[:, 0]) / w - 1, 2 * (y + d[:, 1]) / h - 1], -1)
                 pictures[i] = F.grid_sample(pictures[i], grid, padding_mode="border", align_corners=False)
-        share = shares(s)
         if self.aside:
             pictures += [s[n] for n in ASIDE]
-            share = torch.cat([share, torch.zeros_like(share[:, :2])], 1)
-        k = torch.softmax(torch.log(share + 1e-3) + out[:, :len(pictures)], 1)
+        k = self.choice(s, out)
         return finish(s, sum(k[:, i: i + 1] * p for i, p in enumerate(pictures)))
 
 
