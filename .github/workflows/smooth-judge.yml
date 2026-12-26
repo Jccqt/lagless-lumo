@@ -9,9 +9,13 @@ permissions:
 
 jobs:
   copy:
-    name: today.py against the app's shaders
+    name: Shaders against PyTorch, ${{ matrix.model }}
     runs-on: windows-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [c16-l2-mix-2, c8-l2-mix-3-edges, c16-l2-aside-edges, c8-l2-aside-edges]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -30,11 +34,21 @@ jobs:
           python compare.py write pairs ../../training/screenshots
           if ($LASTEXITCODE) { exit 1 }
           foreach ($i in 0..2) {
-            dotnet run shaders.cs -- ../../src/shaders pairs/$i-older.rgba pairs/$i-newer.rgba pairs/$i-app.rgba 1920 1080 models/c16-l2-mix-2.txt pairs/$i-mix.rgba
+            dotnet run shaders.cs -- ../../src/shaders pairs/$i-older.rgba pairs/$i-newer.rgba pairs/$i-app.rgba 1920 1080 models/${{ matrix.model }}.txt pairs/$i-mix.rgba
             if ($LASTEXITCODE) { exit 1 }
           }
-          python compare.py check pairs models/c16-l2-mix-2.txt
+          python compare.py check pairs models/${{ matrix.model }}.txt
           if ($LASTEXITCODE) { exit 1 }
+  time:
+    name: The timing script runs (its times mean nothing here)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/smooth/time.ps1 -Runs 3
   judge:
     name: ${{ matrix.test }} on ${{ matrix.source }}
     runs-on: ubuntu-latest

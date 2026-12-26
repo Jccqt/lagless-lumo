@@ -5,7 +5,8 @@
 // today.py can be compared with them. The passes follow src/frame_gen.cpp.
 //     dotnet run tools/smooth/shaders.cs -- SRC_SHADERS older.rgba newer.rgba middle.rgba WIDTH HEIGHT
 //         [models/NAME.txt mix.rgba]     also runs the mixing model (mix.hlsl) and saves its picture and its numbers
-//         [--time]                       times ComposePS and the model on this PC's graphics card instead
+//         [models/A.txt models/B.txt ... --time] times ComposePS and every model on this PC's graphics card instead
+//         [--runs N]                     how many times each (300)
 using System.Globalization;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
@@ -104,15 +105,16 @@ unsafe class Shaders
     }
 
     // Reads a model written by astext.py and puts its numbers in the order mix.hlsl reads them.
-    static float[] Weights(string path)
+    static (float[] Numbers, int Channels, bool Aside) Weights(string path)
     {
         var lines = File.ReadAllText(path).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         using var z = new ZLibStream(new MemoryStream(Convert.FromBase64String(string.Concat(lines[4..^3]))), CompressionMode.Decompress);
         var all = new MemoryStream(); z.CopyTo(all);
         var raw = all.ToArray(); int cut = Array.IndexOf(raw, (byte)10), at = cut + 1;
         var head = JsonDocument.Parse(raw.AsMemory(0, cut)).RootElement; var options = head.GetProperty("options");
-        if (options.GetProperty("channels").GetInt32() != 16 || options.GetProperty("layers").GetInt32() != 2 || options.GetProperty("moves").GetBoolean())
-            throw new Exception("mix.hlsl is written for c16-l2-mix");
+        int channels = options.GetProperty("channels").GetInt32(); bool aside = options.TryGetProperty("aside", out var more) && more.GetBoolean();
+        if (channels % 4 != 0 || options.GetProperty("layers").GetInt32() != 2 || options.GetProperty("moves").GetBoolean())
+            throw new Exception("mix.hlsl is written for two layers, without moves");
         var parts = new Dictionary<string, float[]>();
         foreach (var p in head.GetProperty("shapes").EnumerateObject())
         {
@@ -121,13 +123,14 @@ unsafe class Shaders
             parts[p.Name] = v;
         }
         var o = new List<float>();
-        foreach (var (name, ins, outs) in new[] { ("first", 9, 16), ("mid.0", 16, 16), ("mid.1", 16, 16), ("last", 16, 4) })
+        foreach (var (name, ins, outs) in new[] { ("first", aside ? 13 : 9, channels), ("mid.0", channels, channels), ("mid.1", channels, channels), ("last", channels, aside ? 6 : 4) })
         {
-            o.AddRange(parts[name + ".bias"]);
-            for (int n = 0; n < 9; n++) for (int i = 0; i < (ins + 3) / 4 * 4; i++) for (int k = 0; k < outs; k++)
-                o.Add(i < ins ? parts[name + ".weight"][(k * ins + i) * 9 + n] : 0);
+            int room = Up(outs, 4) * 4;  // whole slices, with zeros where the model has no channel
+            for (int k = 0; k < room; k++) o.Add(k < outs ? parts[name + ".bias"][k] : 0);
+            for (int n = 0; n < 9; n++) for (int i = 0; i < Up(ins, 4) * 4; i++) for (int k = 0; k < room; k++)
+                o.Add(i < ins && k < outs ? parts[name + ".weight"][(k * ins + i) * 9 + n] : 0);
         }
-        return [.. o];
+        return ([.. o], channels, aside);
     }
 
     // The middle time of many runs, in milliseconds, from the graphics card's own clock.
@@ -182,6 +185,8 @@ unsafe class Shaders
     {
         frameGen = File.ReadAllBytes(Path.Combine(a[0], "frame_gen.hlsl")); motion = File.ReadAllBytes(Path.Combine(a[0], "motion.hlsl"));
         bool time = a.Contains("--time"); a = [.. a.Where(v => v != "--time")];
+        int runs = 300, asked = Array.IndexOf(a, "--runs");
+        if (asked >= 0) { runs = int.Parse(a[asked + 1]); a = [.. a[..asked], .. a[(asked + 2)..]]; }
         int w = int.Parse(a[4]), h = int.Parse(a[5]);
         Check(D3D11CreateDevice(0, time ? 1 : 5, 0, 0, [0xb000], 1, 7, out dev, out _, out ctx), "device");
         var sd = new Samp { Filter = 0x15, U = 3, V = 3, W = 3, Aniso = 1, Cmp = 1, Max = float.MaxValue }; nint made1;
@@ -266,39 +271,50 @@ unsafe class Shaders
         Compose();
         if (!time) File.WriteAllBytes(a[3], Read(middle, Colour, 1, 4));
         Console.WriteLine("The app's shaders made the middle picture.");
-        if (a.Length < 8) return;
-
-        mix = [.. frameGen, .. File.ReadAllBytes(Path.Combine(AppContext.GetData("EntryPointFileDirectoryPath") as string ?? "tools/smooth", "mix.hlsl"))];
-        var numbers = Weights(a[6]); nint weights;
-        var wd = new Buf { Size = (uint)numbers.Length * 4, Bind = 4 };
-        fixed (float* p = numbers)
+        if (a.Length < (time ? 7 : 8)) return;
+        void Say(string name, double ms) => Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{name,-34}{ms,7:F2} ms"));
+        double plain = 0;
+        if (time) { Time(Compose, runs); Say("ComposePS, as in the app", plain = Time(Compose, runs)); }
+        foreach (string model in time ? a[6..] : a[6..7])
         {
-            var from = new Data { P = p };
-            Check(((delegate* unmanaged<nint, Buf*, Data*, nint*, int>)F(dev, 3))(dev, &wd, &from, &weights), "weights");
+            var (numbers, channels, aside) = Weights(model); nint weights;
+            foreach (string old in made.Keys.Where(k => k.StartsWith("Mix")).ToArray()) made.Remove(old);
+            mix = [.. Encoding.ASCII.GetBytes($"#define MIX_S {channels / 4}\n#define MIX_ASIDE {(aside ? 1 : 0)}\n"), .. frameGen, .. File.ReadAllBytes(Path.Combine(AppContext.GetData("EntryPointFileDirectoryPath") as string ?? "tools/smooth", "mix.hlsl"))];
+            var wd = new Buf { Size = (uint)numbers.Length * 4, Bind = 4 };
+            fixed (float* p = numbers)
+            {
+                var from = new Data { P = p };
+                Check(((delegate* unmanaged<nint, Buf*, Data*, nint*, int>)F(dev, 3))(dev, &wd, &from, &weights), "weights");
+            }
+            ((delegate* unmanaged<nint, uint, uint, nint*, void>)F(ctx, 71))(ctx, 1, 1, &weights);
+            int sw = marks.W, sh = marks.H;
+            Image blend = Make(w, h, Colour), clues = Stack(sw, sh, aside ? 4 : 3), one = Stack(sw, sh, channels / 4), two = Stack(sw, sh, channels / 4);
+            Image shares = Make(sw, sh, Four), sharesMore = Make(sw, sh, Four), side = Make(sw, sh, Four32);
+            void Side() { if (aside) Run(mix, "MixSideCS", sw, sh, last, [(15, known)], (4, side)); }
+            void Clues() => Run(mix, "MixCluesCS", w, h, last, [(2, older), (6, rgb[0]), (7, rgb[1]), (8, guess), (9, marks), (12, cost[0]), (13, cost[1]), (14, cost[2]), (15, known), (19, side)], (0, blend), (1, clues));
+            void Network()
+            {
+                Run(mix, "MixFirstCS", sw, sh, last, [(18, clues)], (1, one));
+                Run(mix, "MixMid0CS", sw, sh, last, [(18, one)], (1, two));
+                Run(mix, "MixMid1CS", sw, sh, last, [(18, two)], (1, one));
+                Run(mix, "MixLastCS", sw, sh, last, [(18, one)], (2, shares), (3, sharesMore));
+            }
+            void Mixed() => Draw(mix, "MixPS", target, w, h, last, [.. seen, blend, shares, sharesMore, side]);
+            void All() { Side(); Clues(); Network(); Mixed(); }
+            All();
+            if (time)
+            {
+                Console.WriteLine($"\n{Path.GetFileNameWithoutExtension(model)}");
+                if (aside) Say("  the other side's motion", Time(Side, runs));
+                Say("  blend and clues", Time(Clues, runs)); Say("  network", Time(Network, runs)); Say("  mixing", Time(Mixed, runs));
+                double all = Time(All, runs); Say("  all of it", all); Say("  more than the app needs today", all - plain);
+                continue;
+            }
+            File.WriteAllBytes(a[7], Read(middle, Colour, 1, 4));
+            File.WriteAllBytes(Path.ChangeExtension(a[7], ".clues"), Read(clues, Four, aside ? 4 : 3, 8));
+            File.WriteAllBytes(Path.ChangeExtension(a[7], ".shares"), aside ? [.. Read(shares, Four, 1, 8), .. Read(sharesMore, Four, 1, 8)] : Read(shares, Four, 1, 8));
+            Console.WriteLine("The model's shaders made theirs.");
         }
-        ((delegate* unmanaged<nint, uint, uint, nint*, void>)F(ctx, 71))(ctx, 1, 1, &weights);
-        int sw = marks.W, sh = marks.H;
-        Image blend = Make(w, h, Colour), clues = Stack(sw, sh, 3), one = Stack(sw, sh, 4), two = Stack(sw, sh, 4), shares = Make(sw, sh, Four);
-        void Clues() => Run(mix, "MixCluesCS", w, h, last, [(2, older), (6, rgb[0]), (7, rgb[1]), (8, guess), (9, marks), (12, cost[0]), (13, cost[1]), (14, cost[2]), (15, known)], (0, blend), (1, clues));
-        void Network()
-        {
-            Run(mix, "MixFirstCS", sw, sh, last, [(18, clues)], (1, one));
-            Run(mix, "MixMid0CS", sw, sh, last, [(18, one)], (1, two));
-            Run(mix, "MixMid1CS", sw, sh, last, [(18, two)], (1, one));
-            Run(mix, "MixLastCS", sw, sh, last, [(18, one)], (2, shares));
-        }
-        void Mixed() => Draw(mix, "MixPS", target, w, h, last, [.. seen, blend, shares]);
-        Clues(); Network(); Mixed();
-        if (time)
-        {
-            const int runs = 300;
-            foreach (var (name, work) in new (string, Action)[] { ("ComposePS, as in the app", Compose), ("model: blend and clues", Clues), ("model: network", Network), ("model: mixing", Mixed), ("model, all of it", () => { Clues(); Network(); Mixed(); }), ("ComposePS again", Compose) })
-                Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{name,-28}{Time(work, runs),7:F2} ms"));
-            return;
-        }
-        File.WriteAllBytes(a[7], Read(middle, Colour, 1, 4));
-        File.WriteAllBytes(Path.ChangeExtension(a[7], ".clues"), Read(clues, Four, 3, 8));
-        File.WriteAllBytes(Path.ChangeExtension(a[7], ".shares"), Read(shares, Four, 1, 8));
-        Console.WriteLine("The model's shaders made theirs.");
+        if (time) { Console.WriteLine(); Say("ComposePS again", Time(Compose, runs)); }
     }
 }
