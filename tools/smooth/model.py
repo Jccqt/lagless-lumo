@@ -39,25 +39,28 @@ def full(v, by, size):
     return sample(v, x / by, y / by)
 
 
-def other(v, trust):
-    """The trusted motion within 96 pixels that differs most from the motion here: the other side of an edge."""
+def other(v, trust, field=None):
+    """The trusted motion within 96 pixels that differs most from v: the other side of an edge.
+    field: where to look for motions, when that is not v itself."""
+    field = v if field is None else field
     best, most = v.clone(), torch.full_like(v[:1], 2.0)
     h, w = v.shape[1:]
     y, x = (g.long() for g in spots(h, w, v))
     for far in (4, 8, 16, 24):
         for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)):
             jy, jx = (y + dy * far).clamp(0, h - 1), (x + dx * far).clamp(0, w - 1)
-            there, sure = v[:, jy, jx], trust[:, jy, jx] > 0.7
+            there, sure = field[:, jy, jx], trust[:, jy, jx] > 0.7
             off = (there - v).norm(dim=0, keepdim=True)
             take = sure & (off > most)
             best, most = torch.where(take, there, best), torch.where(take, off, most)
     return best
 
 
-def hidden(v, away, trust):
+def hidden(v, away, trust, field=None):
     """Which real picture has this spot covered by the thing beside it?
     Looks up the motion half the difference between the two motions away, on both sides: 1 is the motion here, -1 the
     motion away. First minus second: above 0, the older picture has it covered. Below 0, the newer one has."""
+    field = v if field is None else field
     h, w = v.shape[1:]
     y, x = (g + 0.5 for g in spots(h, w, v))
     apart = v - away
@@ -65,7 +68,7 @@ def hidden(v, away, trust):
     out = []
     for side in (1, -1):
         px, py = x + side * apart[0] / 8, y + side * apart[1] / 8
-        like = (((sample(v, px, py) - away) * apart).sum(0, keepdim=True) / size.clamp(min=1)).clamp(0, 1)
+        like = (((sample(field, px, py) - away) * apart).sum(0, keepdim=True) / size.clamp(min=1)).clamp(0, 1)
         out.append((2 * like - 1) * sample(trust, px, py) * (size > 4))
     return torch.cat(out)
 

@@ -73,6 +73,8 @@ jobs:
             source: scenes
           - test: clue
             source: fast
+          - test: clue
+            source: film
           - test: backwards
             source: scenes
           - test: backwards
@@ -113,9 +115,9 @@ jobs:
         working-directory: tools/smooth
         run: python limit.py --model models/c16-l2-mix-2.txt models/c16-l2-aside-edges.txt --pictures ../../training/screenshots ${{ matrix.source == 'film' && '--film /tmp/film.mp4' || '' }} ${{ matrix.source == 'fast' && '--fast' || '' }}
       - if: matrix.test == 'clue'
-        name: What holds the model back
+        name: Which clue knows the right picture
         working-directory: tools/smooth
-        run: python clue.py --model models/c16-l2-aside-edges.txt --pictures ../../training/screenshots ${{ matrix.source == 'fast' && '--fast' || '' }}
+        run: python clue.py --model models/c16-l2-aside-edges.txt --pictures ../../training/screenshots ${{ matrix.source == 'fast' && '--fast' || '' }} ${{ matrix.source == 'film' && '--film /tmp/film.mp4' || '' }}
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.test }}-${{ matrix.source }}
