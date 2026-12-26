@@ -49,6 +49,12 @@ jobs:
             source: scenes
           - test: fast
             source: scenes
+          - test: limit
+            source: scenes
+          - test: limit
+            source: fast
+          - test: limit
+            source: film
           - test: backwards
             source: scenes
           - test: backwards
@@ -84,6 +90,10 @@ jobs:
         name: The front edge of a moving character
         working-directory: tools/smooth
         run: python front.py --pictures ../../training/screenshots --seed 200 --out /tmp/judged
+      - if: matrix.test == 'limit'
+        name: What more pictures to choose from could give
+        working-directory: tools/smooth
+        run: python limit.py --model models/c16-l2-mix-3.txt --pictures ../../training/screenshots ${{ matrix.source == 'film' && '--film /tmp/film.mp4' || '' }} ${{ matrix.source == 'fast' && '--fast' || '' }}
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.test }}-${{ matrix.source }}
