@@ -13,6 +13,7 @@ what the real pictures hold, and before training it does exactly what the rules 
 - `train.py` trains several sizes and prints one table.
 - `astext.py` turns a trained model into text to copy out of the notebook, and back.
 - `mix.hlsl` is the network as Direct3D 11 shaders. It goes after `src/shaders/frame_gen.hlsl`.
+- `time.ps1` times the models on your graphics card, in one step.
 - `compare.py` and `shaders.cs` compare `today.py` and the network with those shaders. With `--time`, `shaders.cs` times
   them on a graphics card.
 - `judge.py` compares trained models with both looks Smooth mode has, and with rules that need no network.
@@ -210,17 +211,43 @@ known. Eight new pictures each ([GitHub run](https://github.com/Jccqt/lagless-lu
 | Two useless ones more | 30.74 dB | 29.99 dB | 36.75 dB |
 | **Two more, moved like the other side of the edge** | 31.67 dB | 31.01 dB | 37.15 dB |
 
-**Fourth training run: ready, not run yet.** It gives the model those two pictures. Same two sizes, with and without the cost
+**Fourth training run.** It gave the model those two pictures. Same two sizes, with and without the cost
 for false edges. The bar is the one of round 3, against `c16-l2-mix-2` in the same GitHub run:
 
 1. Large, fast things: at least 0.3 dB more, no more false edges than the fluid look, and no blocky pieces to see.
 2. Game scenes, new scenes backwards and film: at most 0.1 dB lower.
 3. Specks and wrong still text: no more than the fluid look.
 
-The two pictures also cost time on the graphics card, and `mix.hlsl` does not make them yet.
+**Result: a narrow miss, and the best model so far.** Simulated, all in the same
+[GitHub run](https://github.com/Jccqt/lagless-lumo/actions/runs/51967143049):
 
-**After that:** time the model on the GTX 1660 Ti. All of Smooth mode has to stay within 4.0 ms, which leaves about 0.9 ms for the
-model. Only if it fits does it become a Labs option, off by default.
+| | Game scenes | New scenes backwards | Film | Large, fast things | False edges per million (fast) | Specks per million (scenes) | Wrong still text (scenes) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fluid look | 29.87 dB | 28.61 dB | 30.96 dB | 28.83 dB | 2,339 | 1,259 | 5.44% |
+| `c16-l2-mix-2` | 31.94 dB | 30.29 dB | 33.29 dB | 30.53 dB | 2,436 | 1,191 | 4.70% |
+| **`c16-l2-aside-edges`** | 32.29 dB | 30.41 dB | 33.37 dB | 30.75 dB | 2,311 | 1,159 | 5.06% |
+| `c16-l2-aside` | 32.44 dB | 30.42 dB | 33.43 dB | 30.72 dB | 2,452 | 1,176 | 5.10% |
+| `c8-l2-aside-edges` | 32.07 dB | 30.32 dB | 33.38 dB | 30.58 dB | 2,393 | 1,195 | 4.80% |
+| `c8-l2-aside` | 32.08 dB | 30.40 dB | 33.22 dB | 30.46 dB | 2,458 | 1,234 | 4.95% |
+
+- On large, fast things `c16-l2-aside-edges` gained 0.22 dB of the 0.3 dB asked for. It meets every other number of the bar.
+- The sharp blocks of `c16-l2-mix-2` became small, soft smudges. They are still there to see in some pictures.
+- Still text is wrong a little more often than with `c16-l2-mix-2`, but less often than in the fluid look.
+
+**It runs as shaders.** On three game scenes (WARP), `mix.hlsl` and PyTorch differed by at most 0.39 levels when given the same
+clues, for both sizes with and without the two extra pictures. Whole pictures came within 0.2 dB of PyTorch
+([GitHub run](https://github.com/Jccqt/lagless-lumo/actions/runs/52021718483)).
+
+**Next: time it on the GTX 1660 Ti.** With the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) installed and
+games closed, run this from the repository root. It changes nothing in the app:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\smooth\time.ps1
+```
+
+For each model, read "more than the app needs today". The target is about 0.9 ms, so that all of Smooth mode stays within 4.0 ms.
+That time decides which size is worth more training. A model becomes a Labs option, off by default, only if it fits
+and looks better in a real game.
 
 ## Still open
 
