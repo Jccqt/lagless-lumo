@@ -17,6 +17,7 @@ what the real pictures hold, and before training it does exactly what the rules 
   them on a graphics card.
 - `judge.py` compares trained models with both looks Smooth mode has, and with rules that need no network.
 - `still.py` tests safer rules for pixels that count as still.
+- `limit.py` asks how much better any model could get with more pictures to choose from, without training.
 - `front.py` tests what happens just ahead of a moving character when the camera stands still.
 - `check.py` tests all of it on pictures with known answers. GitHub runs it on every push that changes this folder.
 
@@ -148,7 +149,7 @@ scenes and the same film pictures played backwards. `still.py` on eight pictures
 0.28 levels apart ([GitHub run](https://github.com/Jccqt/lagless-lumo/actions/runs/51798179765)). Whole pictures, where the
 motion search also differs a little, matched at 40.8 to 55.4 dB, and scored within 0.4 dB of each other against the answer.
 
-**Third training run: planned, not run yet.** First, `judge.py` looked for what makes the second model blocky, on twelve
+**The third training run missed its bar.** Before it, `judge.py` looked for what makes the second model blocky, on twelve
 new pictures of each kind ([glows](https://github.com/Jccqt/lagless-lumo/actions/runs/51959351061),
 [fast](https://github.com/Jccqt/lagless-lumo/actions/runs/51959820504)). A false edge is one more than 8 levels
 stronger than any the answer has within two pixels:
@@ -162,7 +163,7 @@ stronger than any the answer has within two pixels:
 - **Large things that move fast are.** The model still scores higher on all twelve, but it has more false edges, and
   several pictures show blocky pieces around the moving shape.
 
-So this run adds 60 such scenes to learn from. It trains both sizes of round 2, with and without an extra cost for false
+So this run added 60 such scenes to learn from. It trained both sizes of round 2, with and without an extra cost for false
 edges. The bar, set before the run and compared with the numbers of `c16-l2-mix-2` above:
 
 1. Large, fast things: at least 30.89 dB (0.3 more), at most 2,352 false edges (the fluid look), and no blocky pieces to see.
@@ -182,6 +183,41 @@ game scenes and eight film pictures ([GitHub run](https://github.com/Jccqt/lagle
 | Never copy | 1,111 | 40.04% | 28.70 dB |
 
 The gain is small, and on film there is none, so the app keeps its rule for now.
+
+**What came out** (trained on Colab, judged in one [GitHub run](https://github.com/Jccqt/lagless-lumo/actions/runs/51962321371); its
+numbers for the older looks differ a little from the table above, because the picture noise is drawn again):
+
+| | Game scenes | New scenes, backwards | Film | Large, fast things | False edges there | Specks, scenes | Still text wrong, scenes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fluid look | 29.87 dB | 28.63 dB | 30.96 dB | 28.83 dB | 2,342 | 1,263 | 5.45% |
+| `c16-l2-mix-2` | 31.95 dB | 30.29 dB | 33.29 dB | 30.62 dB | 2,421 | 1,205 | 4.69% |
+| `c16-l2-mix-3-edges` | 31.91 dB | 30.36 dB | 33.27 dB | 30.57 dB | 2,297 | 1,188 | 5.05% |
+| `c8-l2-mix-3-edges` | 31.78 dB | 30.22 dB | 33.30 dB | 30.49 dB | 2,350 | 1,238 | 5.17% |
+
+- **No model gained 0.3 dB on large, fast things.** More scenes of the kind that fails did not help. The extra cost removes
+  some false edges, enough for `c16-l2-mix-3-edges` to go just under the fluid look.
+- **The small model is now a spare.** `c8-l2-mix-3-edges` meets the numbers of round 2's bar, which `c8-l2-mix-2` missed. It has a third
+  of the numbers, in case the large one is too slow. Its pictures have not been looked at.
+
+**Why: the right picture is often not among the four.** Just beside a large moving thing, the background needs the motion from
+the other side of the edge. `limit.py` lets every 8x8 square take the closest picture, which only works with the answer
+known. Eight new pictures each ([GitHub run](https://github.com/Jccqt/lagless-lumo/actions/runs/51962703041)):
+
+| The most that choosing can give | Game scenes | Large, fast things | Film |
+| --- | ---: | ---: | ---: |
+| `c16-l2-mix-3` (a real model) | 29.73 dB | 28.75 dB | 35.76 dB |
+| Today's four pictures | 30.52 dB | 29.82 dB | 36.61 dB |
+| Two useless ones more | 30.74 dB | 29.99 dB | 36.75 dB |
+| **Two more, moved like the other side of the edge** | 31.67 dB | 31.01 dB | 37.15 dB |
+
+**Fourth training run: ready, not run yet.** It gives the model those two pictures. Same two sizes, with and without the cost
+for false edges. The bar is the one of round 3, against `c16-l2-mix-2` in the same GitHub run:
+
+1. Large, fast things: at least 0.3 dB more, no more false edges than the fluid look, and no blocky pieces to see.
+2. Game scenes, new scenes backwards and film: at most 0.1 dB lower.
+3. Specks and wrong still text: no more than the fluid look.
+
+The two pictures also cost time on the graphics card, and `mix.hlsl` does not make them yet.
 
 **After that:** time the model on the GTX 1660 Ti. All of Smooth mode has to stay within 4.0 ms, which leaves about 0.9 ms for the
 model. Only if it fits does it become a Labs option, off by default.
