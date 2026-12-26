@@ -15,6 +15,17 @@ def bright(p):
     return p[:, :1] * 0.2126 + p[:, 1:2] * 0.7152 + p[:, 2:3] * 0.0722
 
 
+def steps(p):
+    """How strong the edges are at each pixel."""
+    b = F.pad(bright(p), (0, 1, 0, 1), mode="replicate")
+    return (b[:, :, :-1, 1:] - b[:, :, :-1, :-1]).abs() + (b[:, :, 1:, :-1] - b[:, :, :-1, :-1]).abs()
+
+
+def false_edges(p, answer):
+    """How much stronger each edge is than any the answer has within two pixels. Blocky patches show up here."""
+    return F.relu(steps(p) - F.max_pool2d(steps(answer), 5, 1, 2))
+
+
 def clues(s):
     """What the model looks at, at 1/4 size. s holds batches of today.smooth's results."""
     small = lambda name: F.avg_pool2d(bright(s[name]), 4)
