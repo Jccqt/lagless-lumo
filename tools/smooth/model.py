@@ -56,6 +56,24 @@ def other(v, trust, field=None):
     return best
 
 
+def opening(v, trust, how="near"):
+    """Do the motions on both sides of here pull apart? Above 0: a gap opens, and only the newer picture shows what appears in
+    it. Below 0: it closes, and only the older picture still shows what gets covered. In full-size pixels.
+    how: which pair of opposite places counts: the near ones most, or only the one that differs most."""
+    h, w = v.shape[1:]
+    y, x = (g.long() for g in spots(h, w, v))
+    total, weight, most = torch.zeros_like(v[:1]), torch.zeros_like(v[:1]), torch.zeros_like(v[:1])
+    for far in (4, 8, 16, 24):
+        for dx, dy in ((1, 0), (0, 1), (1, 1), (1, -1)):
+            at = lambda f, side: f[:, (y + side * dy * far).clamp(0, h - 1), (x + side * dx * far).clamp(0, w - 1)]
+            sure = (at(trust, 1) > 0.7) & (at(trust, -1) > 0.7)
+            apart = at(v, 1) - at(v, -1)
+            apart = (apart[:1] * dx + apart[1:] * dy) / (dx * dx + dy * dy) ** 0.5
+            total, weight = total + sure * apart / far, weight + sure / far
+            most = torch.where(sure & (apart.abs() > most.abs()), apart, most)
+    return total / weight.clamp_min(1e-6) if how == "near" else most
+
+
 def follows(a, b, v, u, by):
     """Moved by v, does each real picture show something that moves by u instead? a and b are by times smaller than full size.
     Returns how far off that is for the older and the newer one: close to 0 where it does."""

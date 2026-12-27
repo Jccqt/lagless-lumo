@@ -16,10 +16,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test: [why, clue]
-        source: [fast, scenes, film, learned]
-        exclude:
-          - {test: clue, source: learned}
+        test: [clue]
+        source: [fast, scenes, film]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

@@ -12,7 +12,7 @@ import torch
 import torch.nn.functional as F
 
 import data
-from model import ASIDE, PICTURES, aside, clues, follows, full, larger, other, saved
+from model import ASIDE, PICTURES, aside, clues, follows, full, larger, opening, other, saved
 from today import GATE, sample, smooth, spots
 
 
@@ -78,10 +78,13 @@ def ways(a, b, s):
     out["which way the mover goes"] = tuple(leaves(v, trust, own, mover) for own, mover in pairs)
     for i, n in enumerate(("mover", "own", "both")):
         out[f"motion fields, {n}"] = tuple(fields(s, own, mover)[i] for own, mover in pairs)
+    for how in ("near", "most"):
+        out[f"gap opens, {how}"] = (opening(v, trust, how),) * 2
     unit = lambda g: g / g.abs().median().clamp_min(1e-6)
     way, field, look = (out[n] for n in ("which way the mover goes", "motion fields, both", "follows, 1/4 size, trusted, 5x5"))
-    out["way and fields"] = tuple(unit(p).clamp(-3, 3) + unit(q).clamp(-3, 3) for p, q in zip(way, field))
-    out["way, fields and follows"] = tuple(unit(p).clamp(-3, 3) + unit(q).clamp(-3, 3) + unit(r).clamp(-3, 3) for p, q, r in zip(way, field, look))
+    mix = lambda *all: tuple(sum(unit(g).clamp(-3, 3) for g in one) for one in zip(*all))
+    gap = out["gap opens, most"]
+    out["gap and way"], out["gap and fields"], out["gap and follows"] = mix(gap, way), mix(gap, field), mix(gap, look)
     return out
 
 

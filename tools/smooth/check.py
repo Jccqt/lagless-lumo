@@ -5,7 +5,7 @@ import sys
 import torch
 
 import data
-from model import Mix, covers, other, today
+from model import Mix, covers, opening, other, today
 from today import sample, smooth, spots
 from train import load, prepare
 
@@ -34,6 +34,9 @@ def main():
         v[0, :, :40] = 20
         swapped = other(v, torch.ones(1, 60, 80))
         assert torch.equal(swapped[0, 30, 30:50], 20 - v[0, 30, 30:50]) and torch.equal(swapped[0, 30, :10], v[0, 30, :10])
+        # That edge closes. Turned around it opens, and far from it nothing happens.
+        shut, open_ = (opening(f, torch.ones(1, 60, 80))[0, 30] for f in (v, v.flip(2)))
+        assert (shut[37:43] < 0).all() and (open_[37:43] > 0).all() and shut[5] == open_[5] == 0
         # A patch slides 24 pixels right over a still background. Just right of it only the older picture still shows the background.
         ground, patch = shots[1][:, :240, :320].float() / 255, shots[2][:, :240, :160].float() / 255
         a, b = ground.clone(), ground.clone()
