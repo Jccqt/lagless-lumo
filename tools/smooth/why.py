@@ -55,7 +55,7 @@ def main():
     p.add_argument("--seed", type=int, default=2500)
     p.add_argument("--any", type=int, default=5, help="pictures for the slow test of every nearby motion")
     o = p.parse_args()
-    nets, sums, whole, done = saved(o.model), {}, {}, 0
+    nets, sums, whole, table, done = saved(o.model), {}, {}, {}, 0
     triples = data.film(o.film, *o.part, o.count, o.seed) if o.film else data.scenes(os.path.join(o.pictures, o.game), o.count, o.seed, "cpu", o.fast)
 
     def add(name, key, value):
@@ -125,11 +125,31 @@ def main():
                 for heat in (0.5, 1.5, 2, 3):
                     tries[f"choice softened by {heat}"] = show(torch.softmax(logs / heat, 1))
                 # The rule of opening on top of the trained choice: towards the newer picture where a gap opens, the older where it closes.
-                for i, how in enumerate(("near", "most")):
-                    gap = larger(batch["gap"][:, i: i + 1])
-                    for push in (1, 3, 9):
-                        for pairs, lean in (("aside pair", (0, 0, 0, 0, -1, 1)), ("both pairs", (0, -1, 1, 0, -1, 1))):
-                            tries[f"gap rule, {how}, {pairs}, strength {push}"] = show(torch.softmax(logs + push * gap * gap.new_tensor(lean)[:, None, None], 1))
+                gap = larger(batch["gap"][:, :1])
+                for push in (1, 3, 9):
+                    tries[f"gap rule, strength {push}"] = show(torch.softmax(logs + push * gap * gap.new_tensor((0, 0, 0, 0, -1, 1))[:, None, None], 1))
+                # One decision at a time made right in every square, the others as the model has them.
+                near = F.interpolate(each, scale_factor=SQUARE)
+
+                def right(groups):
+                    """Inside every group of pictures, all of the group's weight goes to the closest one."""
+                    out = k.clone()
+                    for g in groups:
+                        won = F.one_hot(near[:, g].argmin(1), len(g)).permute(0, 3, 1, 2)
+                        out[:, g] = k[:, g].sum(1, keepdim=True) * won
+                    return show(out)
+                tries["right side: older or newer (needs the answer)"] = right(([1, 2], [4, 5]))
+                tries["right motion: own or the neighbour's (needs the answer)"] = right(([1, 4], [2, 5]))
+                tries["right side and motion (needs the answer)"] = right(([1, 2, 4, 5],))
+                tries["right side, only for the neighbour's (needs the answer)"] = right(([4, 5],))
+                moves = k[:, [1, 2, 4, 5]].sum(1, keepdim=True)
+                use = (near[:, [1, 2, 4, 5]].amin(1, keepdim=True) < near[:, [0, 3]].amin(1, keepdim=True)).float()
+                still = k[:, [0, 3]].sum(1, keepdim=True)
+                part = torch.where(torch.tensor([0, 1, 1, 0, 1, 1])[:, None, None] > 0, use / moves.clamp_min(1e-6), (1 - use) / still.clamp_min(1e-6))
+                tries["right amount of blend (needs the answer)"] = show(k * part)
+                # Which picture has the most weight, and which was closest, by how much was lost there.
+                grid = torch.stack([torch.stack([lost[(share.argmax(1, keepdim=True) == i) & (each.argmin(1, keepdim=True) == j)].sum() for j in range(6)]) for i in range(6)])
+                table[name] = table.get(name, 0) + grid / lost.sum()
                 apart = lambda x, y: mean((x - y).abs().mean(1, keepdim=True), 4)
                 spread = sum(mean(k[:, i: i + 1], 4) * apart(batch[n], shown) for i, n in enumerate(ALL))
                 for limit in (4, 8, 16):
@@ -156,11 +176,15 @@ def main():
         print(f"\n{name}")
         for key, v in rows.items():
             print(f"  {key:66}{np.nanmean(v):8.1%}")
+    for name, grid in table.items():
+        print(f"\n{name}: share of what is lost. Down: the picture with the most weight. Across: the closest one\n{'':12}" + "".join(f"{n:>12}" for n in ALL))
+        for n, row in zip(ALL, grid / done):
+            print(f"{n:12}" + "".join(f"{v.item():12.1%}" for v in row))
     for name, rows in whole.items():
-        print(f"\n{name:54}{'dB':>8}{'false edges':>13}")
+        print(f"\n{name:60}{'dB':>8}{'false edges':>13}")
         for key, v in rows.items():
             v = np.array(v).mean(0)
-            print(f"  {key:52}{-10 * np.log10(v[0]):8.2f}{v[1] * 1e6:13.0f}")
+            print(f"  {key:58}{-10 * np.log10(v[0]):8.2f}{v[1] * 1e6:13.0f}")
 
 
 if __name__ == "__main__":
