@@ -1,0 +1,30 @@
+name: Smooth training trial
+
+# Short trainings without a graphics card, to choose what a long run on Colab should try. Runs when this file changes.
+on:
+  push:
+    paths: [".github/workflows/smooth-try.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  try:
+    name: ${{ matrix.version }}, start ${{ matrix.seed }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [c8-covers, c8-covers-wide]
+        seed: [0, 1]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: |
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q numpy pillow
+      - working-directory: tools/smooth
+        run: python train.py --pictures ../../training/screenshots --out /tmp/runs --count 24 --fast 24 --tests 10 --steps 1500 --versions ${{ matrix.version }} --seed ${{ matrix.seed }} --device cpu

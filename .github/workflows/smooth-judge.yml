@@ -9,9 +9,13 @@ permissions:
 
 jobs:
   copy:
-    name: today.py against the app's shaders
+    name: Shaders against PyTorch, ${{ matrix.model }}
     runs-on: windows-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [c16-l2-mix-2, c8-l2-mix-3-edges, c16-l2-aside-edges, c8-l2-aside-edges]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -30,11 +34,21 @@ jobs:
           python compare.py write pairs ../../training/screenshots
           if ($LASTEXITCODE) { exit 1 }
           foreach ($i in 0..2) {
-            dotnet run shaders.cs -- ../../src/shaders pairs/$i-older.rgba pairs/$i-newer.rgba pairs/$i-app.rgba 1920 1080
+            dotnet run shaders.cs -- ../../src/shaders pairs/$i-older.rgba pairs/$i-newer.rgba pairs/$i-app.rgba 1920 1080 models/${{ matrix.model }}.txt pairs/$i-mix.rgba
             if ($LASTEXITCODE) { exit 1 }
           }
-          python compare.py check pairs
+          python compare.py check pairs models/${{ matrix.model }}.txt
           if ($LASTEXITCODE) { exit 1 }
+  time:
+    name: The timing script runs (its times mean nothing here)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/smooth/time.ps1 -Runs 3
   judge:
     name: ${{ matrix.test }} on ${{ matrix.source }}
     runs-on: ubuntu-latest
@@ -47,6 +61,24 @@ jobs:
         include:
           - test: front
             source: scenes
+          - test: fast
+            source: scenes
+          - test: limit
+            source: scenes
+          - test: limit
+            source: fast
+          - test: limit
+            source: film
+          - test: clue
+            source: scenes
+          - test: clue
+            source: fast
+          - test: clue
+            source: film
+          - test: backwards
+            source: scenes
+          - test: backwards
+            source: film
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -66,18 +98,26 @@ jobs:
           [ -f ~/film/film.zip ] || curl -sSfL -o ~/film/film.zip https://download.blender.org/demo/movies/BBB/bbb_sunflower_1080p_60fps_normal.mp4.zip
           unzip -p ~/film/film.zip "*.mp4" > /tmp/film.mp4
           which ffmpeg || (sudo apt-get update -q && sudo apt-get install -q -y ffmpeg)
-      - if: matrix.test == 'judge'
-        name: The trained model against both looks
+      - if: matrix.test == 'judge' || matrix.test == 'backwards' || matrix.test == 'fast'
+        name: The trained models against both looks
         working-directory: tools/smooth
-        run: python judge.py --model models/c16-l2-mix.txt --pictures ../../training/screenshots ${{ matrix.source == 'film' && '--film /tmp/film.mp4' || '' }} --out /tmp/judged
+        run: python judge.py --model models/c16-l2-mix-2.txt models/c16-l2-aside-edges.txt models/c16-covers-wide-again.txt models/c8-covers-wide.txt ${{ matrix.test == 'judge' && '--count 12 --seed 2012' || '' }} ${{ matrix.test == 'backwards' && '--count 12 --backwards --seed 2300' || '' }} ${{ matrix.test == 'fast' && '--count 24 --fast --seed 2500' || '' }} --pictures ../../training/screenshots ${{ matrix.source == 'film' && '--film /tmp/film.mp4' || '' }} --out /tmp/judged
       - if: matrix.test == 'still'
         name: Which pixels are still
         working-directory: tools/smooth
-        run: python still.py --pictures ../../training/screenshots ${{ matrix.source == 'film' && '--film /tmp/film.mp4' || '' }} --out /tmp/judged
+        run: python still.py --seed 2012 --model models/c16-l2-mix-2.txt models/c16-l2-aside-edges.txt models/c16-covers-wide-again.txt models/c8-covers-wide.txt --pictures ../../training/screenshots ${{ matrix.source == 'film' && '--film /tmp/film.mp4' || '' }} --out /tmp/judged
       - if: matrix.test == 'front'
         name: The front edge of a moving character
         working-directory: tools/smooth
         run: python front.py --pictures ../../training/screenshots --seed 200 --out /tmp/judged
+      - if: matrix.test == 'limit'
+        name: What more pictures to choose from could give
+        working-directory: tools/smooth
+        run: python limit.py --model models/c16-l2-mix-2.txt models/c16-l2-aside-edges.txt models/c16-covers-wide-again.txt models/c8-covers-wide.txt --pictures ../../training/screenshots ${{ matrix.source == 'film' && '--film /tmp/film.mp4' || '' }} ${{ matrix.source == 'fast' && '--fast' || '' }}
+      - if: matrix.test == 'clue'
+        name: Which clue knows the right picture
+        working-directory: tools/smooth
+        run: python clue.py --needed --model models/c16-covers-wide-again.txt --pictures ../../training/screenshots ${{ matrix.source == 'fast' && '--fast' || '' }} ${{ matrix.source == 'film' && '--film /tmp/film.mp4' || '' }}
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.test }}-${{ matrix.source }}

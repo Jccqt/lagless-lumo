@@ -216,6 +216,7 @@ def smooth(a, b):
                 cost = cost + (sample(ha, sx - v[..., 0] / 4, sy - v[..., 1] / 4)
                                - sample(hb, sx + v[..., 0] / 4, sy + v[..., 1] / 4))[0].abs()
         cost = cost * 255 / 9
+        block = v if best is None else torch.where((cost < best)[..., None], v, block)
         best = cost if best is None else torch.minimum(best, cost)
         v, by, bx = v[iy, ix], jy[iy, ix] * 16 + 8, jx[iy, ix] * 16 + 8
         k = torch.exp(-((bx - x) ** 2 + (by - y) ** 2) / (2 * SPREAD * SPREAD)) * torch.exp(-cost[iy, ix] / FIT)
@@ -232,4 +233,5 @@ def smooth(a, b):
             "older": sample(a, x - full[0] / 2, y - full[1] / 2),
             "newer": sample(b, x + full[0] / 2, y + full[1] / 2),
             "real": b, "still": is_still(a, b), "share": share,
-            "motion": v, "trust": trust, "marks": marks, "fit": fit, "before": quarter[0][0], "guesses": guesses}
+            "motion": v, "trust": trust, "marks": marks, "fit": fit, "before": quarter[0][0], "guesses": guesses,
+            "block": block.permute(2, 0, 1)}

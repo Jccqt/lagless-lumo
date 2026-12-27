@@ -1,9 +1,15 @@
 """The mixing model: decides, place by place, which picture Smooth mode should trust."""
+import os
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from astext import read
+from today import sample, shrink, spots
+
 PICTURES = ("blend", "older", "newer", "real")
+ASIDE = ("aside_older", "aside_newer")  # the same two, moved like the other side of a nearby edge
 CLUES = 9
 
 
@@ -11,13 +17,87 @@ def bright(p):
     return p[:, :1] * 0.2126 + p[:, 1:2] * 0.7152 + p[:, 2:3] * 0.0722
 
 
-def clues(s):
-    """What the model looks at, at 1/4 size. s holds batches of today.smooth's results."""
+def steps(p):
+    """How strong the edges are at each pixel."""
+    b = F.pad(bright(p), (0, 1, 0, 1), mode="replicate")
+    return (b[:, :, :-1, 1:] - b[:, :, :-1, :-1]).abs() + (b[:, :, 1:, :-1] - b[:, :, :-1, :-1]).abs()
+
+
+def false_edges(p, answer):
+    """How much stronger each edge is than any the answer has within two pixels. Broken-up pieces show up here."""
+    return F.relu(steps(p) - F.max_pool2d(steps(answer), 5, 1, 2))
+
+
+def moved(a, b, v):
+    """Both real pictures moved halfway by v [2,h,w], in full-size pixels."""
+    y, x = (g + 0.5 for g in spots(*a.shape[1:], a))
+    return sample(a, x - v[0] / 2, y - v[1] / 2), sample(b, x + v[0] / 2, y + v[1] / 2)
+
+
+def full(v, by, size):
+    y, x = (g + 0.5 for g in spots(*size, v))
+    return sample(v, x / by, y / by)
+
+
+def other(v, trust, field=None):
+    """The trusted motion within 96 pixels that differs most from v: the other side of an edge.
+    field: where to look for motions, when that is not v itself."""
+    field = v if field is None else field
+    best, most = v.clone(), torch.full_like(v[:1], 2.0)
+    h, w = v.shape[1:]
+    y, x = (g.long() for g in spots(h, w, v))
+    for far in (4, 8, 16, 24):
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)):
+            jy, jx = (y + dy * far).clamp(0, h - 1), (x + dx * far).clamp(0, w - 1)
+            there, sure = field[:, jy, jx], trust[:, jy, jx] > 0.7
+            off = (there - v).norm(dim=0, keepdim=True)
+            take = sure & (off > most)
+            best, most = torch.where(take, there, best), torch.where(take, off, most)
+    return best
+
+
+def follows(a, b, v, u, by):
+    """Moved by v, does each real picture show something that moves by u instead? a and b are by times smaller than full size.
+    Returns how far off that is for the older and the newer one: close to 0 where it does."""
+    y, x = (g + 0.5 for g in spots(*a.shape[1:], a))
+    out = []
+    for p, q, side in ((a, b, -1), (b, a, 1)):
+        px, py = x + side * v[0] / 2 / by, y + side * v[1] / 2 / by
+        out.append((sample(p, px, py) - sample(q, px - side * u[0] / by, py - side * u[1] / by)).abs().mean(0, keepdim=True))
+    return out
+
+
+def covers(a, b, v, away, mover):
+    """Beside a moving thing, one real picture often shows what the other has covered. This tells the two apart:
+    both numbers for the pictures of aside, and the difference for the older and newer one. mover: the trusted motion
+    nearby that differs most from away. The motion right here, v, is often a poor guess beside an edge."""
+    a, b = shrink(a, 4), shrink(b, 4)
+    older, newer = follows(a, b, v, away, 4)
+    return torch.cat([*follows(a, b, away, mover, 4), newer - older])
+
+
+def aside(a, b, s):
+    """Two more pictures to choose from. Around a moving character, the background follows the motion a bit further out."""
+    v = other(s["motion"], s["trust"])
+    older, newer = moved(a, b, full(v, 4, a.shape[1:]))
+    return {"aside_older": older, "aside_newer": newer, "covers": covers(a, b, s["motion"], v, other(v, s["trust"], s["motion"])),
+            "differ": ((v - s["motion"]).norm(dim=0, keepdim=True) / 32).clamp(0, 2)}
+
+
+def clues(s, more=False, covers=False):
+    """What the model looks at, at 1/4 size. s holds batches of today.smooth's results. more: with the pictures of aside.
+    covers: with the clue of covers."""
     small = lambda name: F.avg_pool2d(bright(s[name]), 4)
     blend, older, newer, real = (small(n) for n in PICTURES)
     apart = F.avg_pool2d(bright((s["older"] - s["newer"]).abs()), 4)
-    return torch.cat([blend - 0.5, older - blend, newer - blend, real - blend, s["before"] - blend,
-                      apart, s["trust"], s["marks"], (s["fit"] / 64).clamp(0, 2)], 1)
+    seen = [blend - 0.5, older - blend, newer - blend, real - blend, s["before"] - blend,
+            apart, s["trust"], s["marks"], (s["fit"] / 64).clamp(0, 2)]
+    if more:
+        seen += [small(n) - blend for n in ASIDE]
+        seen += [F.avg_pool2d(bright((s[ASIDE[0]] - s[ASIDE[1]]).abs()), 4), s["differ"]]
+    if covers:
+        seen.append(s["covers"])
+    return torch.cat(seen, 1)
 
 
 def larger(p):
@@ -45,26 +125,62 @@ def fluid(s):
     return today({**s, "marks": torch.zeros_like(s["marks"])})
 
 
+def rule(how):
+    """A look without a network. how gets the trust and the pictures, and returns the mix."""
+    def look(s):
+        half = (s["older"] + s["newer"]) / 2
+        return finish(s, how(larger(s["trust"]), s["blend"], half, s["older"], s["newer"]))
+    return look
+
+
+def middle(blend, older, newer):
+    """The middle one of the three, for each colour."""
+    return torch.maximum(torch.minimum(older, newer), torch.minimum(torch.maximum(older, newer), blend))
+
+
+RULES = {
+    "moved everywhere": rule(lambda trust, blend, half, older, newer: half),
+    "blend if no trust": rule(lambda trust, blend, half, older, newer: torch.lerp(blend, half, (trust * 4).clamp(0, 1))),
+    "at least half moved": rule(lambda trust, blend, half, older, newer: torch.lerp(blend, half, (1 + trust) / 2)),
+    "middle one": rule(lambda trust, blend, half, older, newer: middle(blend, older, newer)),
+    "middle if no trust": rule(lambda trust, blend, half, older, newer: torch.lerp(middle(blend, older, newer), half, trust)),
+}
+
+
 class Mix(nn.Module):
     """A few small layers at 1/4 size. They change how much each picture counts and,
-    with moves, shift the older and newer one by up to 8 pixels. It can only show what
-    the real pictures hold, and before training it does what the app does today."""
+    with moves, shift the older and newer one by up to 8 pixels. With aside, there are
+    two more pictures to choose from. covers adds the clue of that name, and wide makes
+    every layer look further out. It can only show what the real pictures hold, and before training it does what the app does today."""
 
-    def __init__(self, channels=16, layers=2, moves=True):
+    def __init__(self, channels=16, layers=2, moves=True, aside=False, covers=False, wide=False):
         super().__init__()
-        conv = lambda a, b: nn.Conv2d(a, b, 3, padding=1, padding_mode="replicate")
-        self.moves = moves
-        self.first = conv(CLUES, channels)
-        self.mid = nn.ModuleList(conv(channels, channels) for _ in range(layers))
-        self.last = conv(channels, 8 if moves else 4)
+        conv = lambda a, b, far=1: nn.Conv2d(a, b, 3, padding=far, dilation=far, padding_mode="replicate")
+        assert not (moves and aside) and (aside or not covers)
+        self.moves, self.aside, self.covers = moves, aside, covers
+        self.first = conv(CLUES + 4 * aside + 3 * covers, channels)
+        self.mid = nn.ModuleList(conv(channels, channels, 2 ** (i + 1) if wide else 1) for i in range(layers))
+        self.last = conv(channels, 8 if moves else 6 if aside else 4)
         nn.init.zeros_(self.last.weight)
         nn.init.zeros_(self.last.bias)
 
-    def forward(self, s):
-        f = F.relu(self.first(clues(s)))
+    def small(self, seen):
+        """The network itself, at 1/4 size: from clues to changes."""
+        f = F.relu(self.first(seen))
         for conv in self.mid:
             f = F.relu(conv(f)) + f
-        out = larger(self.last(f))
+        return self.last(f)
+
+    def choice(self, s, out):
+        """How much every picture counts at every pixel, from the network's changes at full size."""
+        share = shares(s)
+        if self.aside:
+            share = torch.cat([share, torch.zeros_like(share[:, :2])], 1)
+        return torch.softmax(torch.log(share + 1e-3) + out[:, :share.shape[1]], 1)
+
+    def forward(self, s, small=None):
+        """small: changes worked out elsewhere, to compare the app's shaders with this."""
+        out = larger(self.small(clues(s, self.aside, self.covers)) if small is None else small)
         pictures = [s[n] for n in PICTURES]
         if self.moves:
             _, _, h, w = out.shape
@@ -74,5 +190,19 @@ class Mix(nn.Module):
             for i, d in ((1, shift[:, :2]), (2, shift[:, 2:])):
                 grid = torch.stack([2 * (x + d[:, 0]) / w - 1, 2 * (y + d[:, 1]) / h - 1], -1)
                 pictures[i] = F.grid_sample(pictures[i], grid, padding_mode="border", align_corners=False)
-        k = torch.softmax(torch.log(shares(s) + 1e-3) + out[:, :4], 1)
+        if self.aside:
+            pictures += [s[n] for n in ASIDE]
+        k = self.choice(s, out)
         return finish(s, sum(k[:, i: i + 1] * p for i, p in enumerate(pictures)))
+
+
+def saved(paths, device="cpu"):
+    """file name -> trained model, for every text file with one model in it."""
+    out = {}
+    for path in paths:
+        with open(path, encoding="utf-8") as f:
+            (options, weights), = read(f.read()).values()
+        net = Mix(**options).to(device)
+        net.load_state_dict({k: torch.from_numpy(v) for k, v in weights.items()})
+        out[os.path.splitext(os.path.basename(path))[0]] = net
+    return out
