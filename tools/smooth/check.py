@@ -47,7 +47,7 @@ def main():
         c = covers(a, b, here, away, here)[:, 10:50, 40:42].mean((1, 2))
         print(f"follows the patch: older {c[0]:.3f}, newer {c[1]:.3f}")
         assert c[1] < 0.01 < c[0]
-        for how in ((False, False), (True, False), (False, True), (False, True, True, True)):
+        for how in ((False, False), (True, False), (False, True), (False, True, True, True), (False, True, True, True, True)):
             off = (Mix(8, 1, *how)(whole) - today(whole)).abs()
             print(f"untrained model against today: {off.mean() * 255:.3f} levels on average")
             assert off.mean() * 255 < 0.2

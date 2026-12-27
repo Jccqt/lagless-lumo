@@ -16,8 +16,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: [c8-covers, c8-covers-wide]
-        seed: [0, 1]
+        version: [c8-covers-wide, c8-gap-wide, c8-covers-gap-wide]
+        seed: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -27,4 +27,4 @@ jobs:
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
           pip install -q numpy pillow
       - working-directory: tools/smooth
-        run: python train.py --pictures ../../training/screenshots --out /tmp/runs --count 24 --fast 24 --tests 10 --steps 1500 --versions ${{ matrix.version }} --seed ${{ matrix.seed }} --device cpu
+        run: python train.py --pictures ../../training/screenshots --out /tmp/runs --count 24 --fast 24 --tests 16 --steps 1500 --versions ${{ matrix.version }} --seed ${{ matrix.seed }} --device cpu

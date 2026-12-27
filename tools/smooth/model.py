@@ -99,12 +99,13 @@ def aside(a, b, s):
     v = other(s["motion"], s["trust"])
     older, newer = moved(a, b, full(v, 4, a.shape[1:]))
     return {"aside_older": older, "aside_newer": newer, "covers": covers(a, b, s["motion"], v, other(v, s["trust"], s["motion"])),
+            "gap": torch.cat([opening(s["motion"], s["trust"], how) for how in ("near", "most")]).div(32).clamp(-2, 2),
             "differ": ((v - s["motion"]).norm(dim=0, keepdim=True) / 32).clamp(0, 2)}
 
 
-def clues(s, more=False, covers=False):
+def clues(s, more=False, covers=False, gap=False):
     """What the model looks at, at 1/4 size. s holds batches of today.smooth's results. more: with the pictures of aside.
-    covers: with the clue of covers."""
+    covers: with the clue of covers. gap: with the clue of opening."""
     small = lambda name: F.avg_pool2d(bright(s[name]), 4)
     blend, older, newer, real = (small(n) for n in PICTURES)
     apart = F.avg_pool2d(bright((s["older"] - s["newer"]).abs()), 4)
@@ -115,6 +116,8 @@ def clues(s, more=False, covers=False):
         seen += [F.avg_pool2d(bright((s[ASIDE[0]] - s[ASIDE[1]]).abs()), 4), s["differ"]]
     if covers:
         seen.append(s["covers"])
+    if gap:
+        seen.append(s["gap"])
     return torch.cat(seen, 1)
 
 
@@ -168,19 +171,22 @@ RULES = {
 class Mix(nn.Module):
     """A few small layers at 1/4 size. They change how much each picture counts and,
     with moves, shift the older and newer one by up to 8 pixels. With aside, there are
-    two more pictures to choose from. covers adds the clue of that name, and wide makes
+    two more pictures to choose from. covers and gap add the clues of those names, and wide makes
     every layer look further out. It can only show what the real pictures hold, and before training it does what the app does today."""
 
-    def __init__(self, channels=16, layers=2, moves=True, aside=False, covers=False, wide=False):
+    def __init__(self, channels=16, layers=2, moves=True, aside=False, covers=False, wide=False, gap=False):
         super().__init__()
         conv = lambda a, b, far=1: nn.Conv2d(a, b, 3, padding=far, dilation=far, padding_mode="replicate")
-        assert not (moves and aside) and (aside or not covers)
-        self.moves, self.aside, self.covers = moves, aside, covers
-        self.first = conv(CLUES + 4 * aside + 3 * covers, channels)
+        assert not (moves and aside) and (aside or not (covers or gap))
+        self.moves, self.aside, self.covers, self.gap = moves, aside, covers, gap
+        self.first = conv(CLUES + 4 * aside + 3 * covers + 2 * gap, channels)
         self.mid = nn.ModuleList(conv(channels, channels, 2 ** (i + 1) if wide else 1) for i in range(layers))
         self.last = conv(channels, 8 if moves else 6 if aside else 4)
         nn.init.zeros_(self.last.weight)
         nn.init.zeros_(self.last.bias)
+
+    def look(self, s):
+        return clues(s, self.aside, self.covers, self.gap)
 
     def small(self, seen):
         """The network itself, at 1/4 size: from clues to changes."""
@@ -198,7 +204,7 @@ class Mix(nn.Module):
 
     def forward(self, s, small=None):
         """small: changes worked out elsewhere, to compare the app's shaders with this."""
-        out = larger(self.small(clues(s, self.aside, self.covers)) if small is None else small)
+        out = larger(self.small(self.look(s)) if small is None else small)
         pictures = [s[n] for n in PICTURES]
         if self.moves:
             _, _, h, w = out.shape

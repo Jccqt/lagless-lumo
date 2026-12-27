@@ -28,7 +28,7 @@ EDGES = 2
 PIECE, PIECES = 384, 3  # to learn from: this many squares of this size from every triple, so many more triples fit
 BEFORE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models")
 WHOLE = PICTURES + ASIDE + ("answer",)
-SMALL = ("trust", "marks", "fit", "before", "differ", "covers")
+SMALL = ("trust", "marks", "fit", "before", "differ", "covers", "gap")
 
 
 def place(item, size, r):
@@ -190,7 +190,7 @@ def main():
         seed = o.seed + ("again" in more)
         torch.manual_seed(seed)
         channels = int(channels[1:])
-        options = {"channels": channels, "layers": 3 if "deep" in more else 2, "moves": False, "aside": True, "covers": "covers" in more, "wide": "wide" in more}
+        options = {"channels": channels, "layers": 3 if "deep" in more else 2, "moves": False, "aside": True, "covers": "covers" in more, "wide": "wide" in more, "gap": "gap" in more}
         net = Mix(**options).to(o.device)
         print(f"\n=== {name}, {sum(p.numel() for p in net.parameters())} numbers", flush=True)
         fit(net, items, o.steps, o.batch, 288, seed, EDGES)

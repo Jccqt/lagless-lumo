@@ -12,7 +12,7 @@ import torch
 import torch.nn.functional as F
 
 import data
-from model import ASIDE, PICTURES, aside, clues, follows, full, larger, opening, other, saved
+from model import ASIDE, PICTURES, aside, follows, full, larger, opening, other, saved
 from today import GATE, sample, smooth, spots
 
 
@@ -110,7 +110,7 @@ def main():
                 continue
             s.update(aside(a, b, s))
             batch = {n: t[None] for n, t in s.items() if torch.is_tensor(t)}
-            k = F.avg_pool2d(net.choice(batch, larger(net.small(clues(batch, net.aside, net.covers)))), 4)[0]
+            k = F.avg_pool2d(net.choice(batch, larger(net.small(net.look(batch)))), 4)[0]
             guess = {name: (k[2:3] - k[1:2], k[5:6] - k[4:5]), **ways(a, b, s)}
             free = small(s["still"].float()) == 0
             for i, pair in enumerate((("older", "newer"), ("aside_older", "aside_newer"))):

@@ -13,7 +13,7 @@ import torch.nn.functional as F
 
 import data
 from limit import SQUARE, pick
-from model import ASIDE, PICTURES, aside, clues, false_edges, finish, fluid, full, larger, moved, other, saved
+from model import ASIDE, PICTURES, aside, false_edges, finish, fluid, full, larger, moved, other, saved
 from today import GATE, smooth, spots
 
 ALL = PICTURES + ASIDE
@@ -86,7 +86,7 @@ def main():
                      "still pixels": mean(batch["still"].float(), SQUARE) > 0.5,
                      "aside is the closest": each[:, 4:].amin(1, keepdim=True) < 0.7 * each[:, :4].amin(1, keepdim=True)}
             for name, net in nets.items():
-                k = net.choice(batch, larger(net.small(clues(batch, net.aside, net.covers))))
+                k = net.choice(batch, larger(net.small(net.look(batch))))
                 show = lambda k: finish(batch, sum(k[:, i: i + 1] * batch[n] for i, n in enumerate(ALL)))
                 shown = show(k)
                 e, share = mean(off(shown), SQUARE), mean(k, SQUARE)
