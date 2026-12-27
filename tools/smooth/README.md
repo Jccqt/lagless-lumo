@@ -20,10 +20,11 @@ what the real pictures hold, and before training it does exactly what the rules 
 - `still.py` tests safer rules for pixels that count as still.
 - `clue.py` tests which clue knows the right one of two pictures, without training.
 - `limit.py` asks how much better any model could get with more pictures to choose from, without training.
+- `why.py` splits a trained model's error by cause, without training.
 - `front.py` tests what happens just ahead of a moving character when the camera stands still.
 - `check.py` tests all of it on pictures with known answers. GitHub runs it on every push that changes this folder.
 
-**To train:** open the [notebook on Google Colab](https://colab.research.google.com/github/Jccqt/lagless-lumo/blob/main/tools/smooth/colab.ipynb),
+**To train:** open the [notebook on Google Colab](https://colab.research.google.com/github/Jccqt/lagless-lumo/blob/feat/smooth-round-6/tools/smooth/colab.ipynb),
 pick the L4 GPU (or T4) under **Runtime > Change runtime type**, and choose **Runtime > Run all**.
 
 ## Where the pictures come from
@@ -312,8 +313,80 @@ those of the tables above, so compare only inside this one:
   the time in game scenes and 66% with large, fast things. Round 4 managed 57% and 61%.
 - **There is still room.** Always choosing the closest picture would give 31.00 dB on eight large, fast scenes. These models get about 29.
 
-**Before a sixth run,** find out why the models choose wrong, starting with the pictures where they lose to the fluid look. Try each
-idea in a short training first. A long run is worth it only if the gain is clearly larger than what another start changes.
+**Why the models choose wrong** (all simulated). `why.py` splits the error of a trained model by cause, on 8 to 12 pictures
+of each kind ([first run](https://github.com/Jccqt/lagless-lumo/actions/runs/52050284789), [second run](https://github.com/Jccqt/lagless-lumo/actions/runs/52051618770)). Most of the numbers are for `c16-l2-aside-edges`:
+
+| Suspect | Finding | Cause? |
+| --- | --- | --- |
+| The places beside moving edges | In scenes, the 17% to 22% of the picture where two motions meet holds 74% to 87% of the error that a better choice would avoid | **Yes** |
+| The pictures on offer there | The model mostly shows the soft blend where a neighbour's motion was right: 43% to 52% of the avoidable error in scenes | **Yes** |
+| The loss | It prefers the model where the model is clearly worse than the fluid look in only 1% to 5% of that harm | No |
+| The scenes to learn from | On new scenes from the game it learned from, as much of the error is avoidable as on the test game | No |
+| Jumps in the hard choice of `other()` | 1% of the avoidable error in fast scenes | No |
+| Very bright areas | 2% of the avoidable error in fast scenes | No, though they look bad |
+| Only the side (older or newer) or only the motion is wrong | Making one of them right everywhere gives at most 0.4 dB, and sometimes nothing | Not alone |
+
+**Falling back to the fluid look does not help.** Going back wherever the fluid look is closer, which needs the answer, gives 0.04 to 0.4 dB.
+Every real rule for it that was tried made fast scenes worse.
+
+**The right motion is the nearest one, not the most different one.** A moving edge leaves a strip that can't be followed, from where the
+edge was to where it will be. Halfway in time the edge is in the middle of that strip, so every place belongs to the side it is closer to.
+`other()` offered the motion that differs most instead. Which real picture to use follows from the motions too: where they pull apart, only the
+newer one shows what appears, and where they close in, only the older one still shows what gets covered. That picks the right one
+of two 69% of the time in game scenes and 80% in large, fast ones, where `c16-covers-wide-again` manages 60% and 66%
+([GitHub run](https://github.com/Jccqt/lagless-lumo/actions/runs/52050648810)).
+
+`nearest` and `fill` in `model.py` make one picture from this, without a network. `check.py` tests it on a square that slides over a still
+picture: beside its edges the fluid look scores 22.1 dB and the new rules 23.6 and 24.7 dB. `judge.py` on twelve pictures of each kind
+([GitHub run](https://github.com/Jccqt/lagless-lumo/actions/runs/52052595049)):
+
+| | Game scenes | Large, fast things | Film | False edges per million (fast) |
+| --- | ---: | ---: | ---: | ---: |
+| Fluid look | 28.12 dB | 27.37 dB | 30.23 dB | 2,213 |
+| **No network: nearest motion** | 29.88 dB | 29.78 dB | 32.18 dB | 2,388 |
+| `c16-l2-aside-edges` (round 4) | 30.19 dB | 30.01 dB | 32.72 dB | 2,158 |
+
+In the pictures, the rule keeps things that the fluid look and round 4 smear, such as a sword and hair at the edge of a moving shape. It
+leaves jagged lines where the two sides meet, and more false edges than the fluid look. On
+[eight other pictures of each kind](https://github.com/Jccqt/lagless-lumo/actions/runs/52053837221) it was
+0.1 dB behind round 4 in game scenes and 0.9 dB behind with large, fast things.
+That run also tested the lighter search used from here on, with 72 reads per place instead of 224. It costs 0.04 to 0.15 dB, because it can take
+the wrong side within 8 pixels of the middle of a strip.
+
+**Short trainings with the new picture** (small models, 1,500 steps, 48 scenes, no film, four starts each, 16 test pictures of each kind;
+[first](https://github.com/Jccqt/lagless-lumo/actions/runs/52050766382), [second](https://github.com/Jccqt/lagless-lumo/actions/runs/52052595018) and [third run](https://github.com/Jccqt/lagless-lumo/actions/runs/52053837208)). "Counts from the start" means that the extra pictures
+begin with as much weight as the blend, instead of almost none:
+
+| | Game scenes | Large, fast things | Each start (fast) |
+| --- | ---: | ---: | --- |
+| As round 5 (`c8-covers-wide`) | 31.17 dB | 30.39 dB | 30.63, 29.73, 30.62, 30.56 |
+| With the clue about gaps instead (`c8-gap-wide`) | 31.36 dB | 30.46 dB | 30.59, 30.11, 30.54, 30.60 |
+| As round 5, counts from the start | 31.07 dB | 30.46 dB | 30.42, 30.47, 30.67, 30.27 |
+| Both pictures of the nearest motion, and the clue | 31.79 dB | 31.14 dB | 31.14, 31.02, 31.22, 31.19 |
+| **The new picture, counts from the start (`c8-fill-start`)** | 32.03 dB | 31.26 dB | 31.21, 31.36, 31.27, 31.21 |
+| The same, with the clue and the wider view | 31.47 dB | 30.97 dB | 30.91, 31.17, 31.05, 30.75 |
+| The same as that, with the slower search | 31.88 dB | 31.19 dB | 31.08, 31.18, 31.29, 31.20 |
+| `c16-l2-aside-edges`, fully trained | 32.26 dB | 31.21 dB | |
+
+- **The pictures on offer were the problem.** The new one gives about 0.9 dB, more than another start changes. The clue and the
+  weight at the start give nothing clear by themselves.
+- **The simplest version is the best one.** The model itself does not have to see the clue, or look further out.
+- **It holds with four fresh starts** ([GitHub run](https://github.com/Jccqt/lagless-lumo/actions/runs/52055559158)): 31.31, 31.23, 31.30 and 31.28 dB on
+  large, fast things, against 30.59, 30.47, 29.48 and 30.39 dB as round 5. In game scenes, 32.12 against 30.87 dB on average.
+- **A few minutes of training now match round 4 on large, fast things.** They stay 0.1 dB behind it in game scenes. Whether a long run adds
+  to that is what round 6 has to show.
+
+**Sixth training run: ready, not run yet.** Both sizes of the simplest version, two starts each, 24,000 steps, and the pictures of round 5.
+The bar, set before the run. All of it is judged in one GitHub run, on scenes no run has used before (`judge.py` seeds 3012, 3300 backwards
+and 3500 fast with 24 pictures, `still.py` seed 3012), against `c16-l2-aside-edges`, the best model so far:
+
+1. Large, fast things: at least 0.3 dB more, no more false edges than the fluid look, and no blocky pieces to see.
+2. Game scenes, new scenes backwards and film: at most 0.1 dB lower.
+3. Specks and wrong still text: no more than the fluid look.
+4. At least 0.2 dB better than the rule without a network on game scenes and on large, fast things. Otherwise the rule is the better choice.
+
+If it passes, the new picture has to be added to `mix.hlsl`, matched with PyTorch, and timed on the GTX 1660 Ti. The target is still about 0.9 ms. The
+new search reads 72 places where `other()` reads 32, at 1/4 size, and the clue about gaps 32 more. What that costs is not measured.
 
 `mix.hlsl` does not have the new clue or the wider view. Since the models that use them are no better, it does not need them.
 
