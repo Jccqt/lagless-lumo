@@ -32,3 +32,30 @@ jobs:
           python train.py --pictures ../../training/screenshots --film /tmp/film.mp4 --film-parts 1 5 6 10 --out /tmp/runs --count 2 --fast 1 --film-count 2 --tests 1 --steps 12 --batch 2 --versions c16-fill-start c8-fill-start-again --device cpu | tee /tmp/log.txt
           python astext.py /tmp/log.txt /tmp/models
           ls -la /tmp/runs
+  recording:
+    name: Judging a recording in one command
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Tools
+        shell: powershell
+        run: |
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q numpy pillow
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress | Select-Object -Last 2 }
+          (ffmpeg -version)[0]
+      - name: Judge a made-up recording
+        shell: powershell
+        run: |
+          $shot = (Get-ChildItem training\screenshots\final-fantasy-resonance\*.png | Select-Object -First 1).FullName
+          $folder = New-Item -ItemType Directory "$env:RUNNER_TEMP\my recordings"
+          ffmpeg -v error -loop 1 -framerate 60 -i $shot -vf "crop=1600:900:n*4:60" -t 1.2 -c:v libx264 -preset veryfast -pix_fmt yuv420p "$folder\Lagless Lumo test.mp4"
+          powershell -ExecutionPolicy Bypass -File tools\smooth\recording.ps1 "$folder" -Count 2
+          if ($LASTEXITCODE) { exit 1 }
+          $made = (Get-ChildItem "$folder\Lagless Lumo test smooth check").Name
+          $made
+          if ($made.Count -ne 4) { throw 'Expected two pictures and two texts' }
