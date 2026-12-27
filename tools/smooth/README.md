@@ -17,6 +17,7 @@ what the real pictures hold, and before training it does exactly what the rules 
 - `compare.py` and `shaders.cs` compare `today.py` and the network with those shaders. With `--time`, `shaders.cs` times
   them on a graphics card.
 - `judge.py` compares trained models with both looks Smooth mode has, and with rules that need no network.
+- `recording.ps1` judges the models on a game you recorded, in one step. `recording.py` finds the moments it uses.
 - `still.py` tests safer rules for pixels that count as still.
 - `clue.py` tests which clue knows the right one of two pictures, without training.
 - `limit.py` asks how much better any model could get with more pictures to choose from, without training.
@@ -438,7 +439,32 @@ matters at the speeds real games have is not known, and neither is the time on a
 which one won, and shaders and PyTorch then differed by 0.7 dB. The test scenes now have the same noise every time. In live
 video such a flip could show as flicker. That is not measured.
 
+## Judge a real game
+
+Made-up scenes can't show whether the smearing matters at the speeds real games have. A recording can:
+
+1. In Lagless Lumo, press **Ctrl+R** and play for two or three minutes with plenty of movement: a turning camera, running,
+   a fight. A game that runs at 60 fps is best.
+2. Once only: install [Python 3](https://www.python.org/downloads/), then `python -m pip install torch numpy pillow` and
+   `winget install Gyan.FFmpeg`. Open a new terminal after that.
+3. Run this from the repository root, with your own folder. A folder means the newest recording in it:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\smooth\recording.ps1 "D:\Videos\Recordings"
+```
+
+It hides every second new picture, lets each look and model make it up, and compares that with the hidden one: once at 24 moments
+spread over the recording, once at the 24 that change most. The numbers and the worst pieces go in a folder next to the recording.
+**Everything stays on your PC.** Keep that folder out of Git.
+
+- Repeated pictures, missed frames, uneven steps and cuts are left out, because the hidden picture would then be a wrong answer.
+- **At 60 fps** this is the same game as if it ran at 30 fps, which is what Smooth mode is for. **At 30 fps** the step is twice as
+  large as in the app, so the test is harder than live play.
+- The HUD history is not part of it, so still text looks worse here than in the app.
+- It runs on the processor, so expect about ten minutes (an estimate). It does not measure speed. `time.ps1` does that.
+
 ## Still open
 
-- Neither source is real captured gameplay at 60 fps, which the roadmap asks for before judging the result.
+- Neither source is real captured gameplay at 60 fps, which the roadmap asks for before judging the result. The tool for it is
+  ready, but no real recording has been judged yet.
 - The time on a graphics card, for the model and for the two fixes.

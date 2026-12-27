@@ -1,6 +1,7 @@
 """Compares trained models with both looks Smooth mode has today, and draws the hardest pieces side by side.
 
     python judge.py --model models/c16-l2-mix-2.txt --pictures ../../training/screenshots --film film.mp4 --out judged
+    python judge.py --model models/c16-l2-mix-2.txt --recording game.mp4 --out judged
 """
 import argparse
 import os
@@ -11,6 +12,7 @@ import torch.nn.functional as F
 from PIL import Image
 
 import data
+import recording
 from model import RULES, false_edges, fluid, saved, steps, today
 from train import load, prepare
 
@@ -21,12 +23,13 @@ DRAWN = ("nearest motion", "nearest motion, filled")
 def main():
     a = argparse.ArgumentParser()
     a.add_argument("--model", required=True, nargs="+", help="the first one also picks which pieces are drawn")
-    a.add_argument("--pictures", required=True)
+    a.add_argument("--pictures", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "training", "screenshots"))
     a.add_argument("--film", default="")
+    a.add_argument("--recording", default="", help="a game recorded with the app, see recording.py")
     a.add_argument("--part", type=float, nargs=2, default=(420, 580))
     a.add_argument("--count", type=int, default=6)
     a.add_argument("--seed", type=int, default=12, help="which scenes to make, or which places in the film")
-    a.add_argument("--fast", action="store_true", help="game scenes with large things that move fast")
+    a.add_argument("--fast", action="store_true", help="game scenes with large things that move fast, or the moments of a recording that change most")
     a.add_argument("--backwards", action="store_true", help="swap the older and newer picture: a fair model gains as much")
     a.add_argument("--out", required=True)
     a.add_argument("--device", default="cpu")
@@ -36,7 +39,10 @@ def main():
     name = next(iter(nets))
     ways = {"newer real picture": lambda s: s["real"], "clean look": today, "fluid look": fluid,
             **RULES, **nets}
-    if o.film:
+    if o.recording:
+        source = "recording fastest" if o.fast else "recording"
+        triples = recording.triples(o.recording, o.count, o.seed, o.fast)
+    elif o.film:
         source, triples = "film", data.film(o.film, *o.part, o.count, o.seed)
     else:
         source = "fast scenes" if o.fast else "game scenes"
@@ -46,6 +52,8 @@ def main():
     with torch.no_grad():
         items, skipped = prepare(triples, o.device, True)
         print(f"{source}: {len(items)} pictures, {skipped} left out")
+        if not items:
+            raise SystemExit("Nothing to judge: most of every picture changes too much for Smooth mode to follow.")
         rows, false, sheet = {n: [] for n in ways}, {n: [] for n in ways}, []
         for i in items:
             s = load([i])
