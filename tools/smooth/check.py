@@ -11,7 +11,7 @@ import data
 import recording
 from model import Mix, covers, fluid, nearest, opening, other, strips, strips_filled, today
 from today import sample, smooth, spots
-from train import ROUNDS, load, prepare, regret, winner
+from train import ROUNDS, eye, load, prepare, regret, winner
 
 
 def recorded(shots):
@@ -112,12 +112,23 @@ def picking():
     assert abs(cost(1.0)) < 1e-6 and abs(cost(0.5) - 0.1) < 1e-5
 
 
+def seeing(shots):
+    """LPIPS: nothing for the same picture, and more for a softer one than for one that is a little brighter."""
+    p = shots[1][None, :, 400:656, 800:1056].float() / 255
+    for net in ("alex", "vgg"):
+        look = eye(net, "cpu")
+        same, brighter, softer = (look(q, p).item() for q in (p, (p + 0.02).clamp(0, 1), torch.nn.functional.avg_pool2d(p, 5, 1, 2)))
+        print(f"LPIPS ({net}): the same {same:.4f}, a little brighter {brighter:.4f}, softer {softer:.4f}")
+        assert same < 1e-6 < brighter < softer
+
+
 def main():
     torch.manual_seed(0)
     shots = data.screenshots(sys.argv[1])
     recorded(shots)
     uneven(shots)
     picking()
+    seeing(shots)
     look = shots[0].float() / 255
     y, x = (g + 0.5 for g in spots(data.H, data.W, look))
     # The whole picture slides 24 pixels right and 10 up between the real pictures.

@@ -86,7 +86,11 @@ def ssim(a, b):
 def eye(net, device):
     """LPIPS: how different two pictures look, from a network trained on what people see. Lower is better. dB alone rewards blur."""
     import lpips
-    look = lpips.LPIPS(net=net, verbose=False).to(device).eval().requires_grad_(False)
+    look = lpips.LPIPS(net=net, pretrained=False, verbose=False)  # without its own small weights, whose old file format PyTorch refuses by default
+    path = os.path.join(os.path.dirname(lpips.__file__), "weights", "v0.1", net + ".pth")
+    left = look.load_state_dict(torch.load(path, map_location="cpu", weights_only=False), strict=False)
+    assert not left.unexpected_keys and not any(k.startswith("lin") for k in left.missing_keys), "LPIPS did not load"
+    look = look.to(device).eval().requires_grad_(False)
     return lambda p, answer: look(p * 2 - 1, answer * 2 - 1).mean()
 
 
