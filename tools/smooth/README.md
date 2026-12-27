@@ -24,7 +24,7 @@ what the real pictures hold, and before training it does exactly what the rules 
 - `front.py` tests what happens just ahead of a moving character when the camera stands still.
 - `check.py` tests all of it on pictures with known answers. GitHub runs it on every push that changes this folder.
 
-**To train:** open the [notebook on Google Colab](https://colab.research.google.com/github/Jccqt/lagless-lumo/blob/feat/smooth-round-6/tools/smooth/colab.ipynb),
+**To train:** open the [notebook on Google Colab](https://colab.research.google.com/github/Jccqt/lagless-lumo/blob/main/tools/smooth/colab.ipynb),
 pick the L4 GPU (or T4) under **Runtime > Change runtime type**, and choose **Runtime > Run all**.
 
 ## Where the pictures come from
@@ -381,7 +381,8 @@ begin with as much weight as the blend, instead of almost none:
 - **A few minutes of training now match round 4 on large, fast things.** They stay 0.1 dB behind it in game scenes. Whether a long run adds
   to that is what round 6 has to show.
 
-**Sixth training run: ready, not run yet.** Both sizes of the simplest version, two starts each, 24,000 steps, and the pictures of round 5.
+**Sixth training run.** Both sizes of the simplest version, two starts each, 24,000 steps, and the pictures of round 5. It took about 30
+minutes on Colab.
 The bar, set before the run. All of it is judged in one GitHub run, on scenes no run has used before (`judge.py` seeds 3012, 3300 backwards
 and 3500 fast with 24 pictures, `still.py` seed 3012), against `c16-l2-aside-edges`, the best model so far:
 
@@ -390,8 +391,46 @@ and 3500 fast with 24 pictures, `still.py` seed 3012), against `c16-l2-aside-edg
 3. Specks and wrong still text: no more than the fluid look.
 4. At least 0.2 dB better than the rule without a network on game scenes and on large, fast things. Otherwise the rule is the better choice.
 
-If it passes, the new picture has to be added to `mix.hlsl`, matched with PyTorch, and timed on the GTX 1660 Ti. The target is still about 0.9 ms. The
-new search reads 72 places where `other()` reads 32, at 1/4 size, and the clue about gaps 32 more. What that costs is not measured.
+**Result: it missed its bar, by the first point.** The new models score higher than round 4 in every kind of scene, but not cleanly enough.
+The best of each size was picked from the Colab table, then judged on new pictures
+([GitHub run](https://github.com/Jccqt/lagless-lumo/actions/runs/52071313139)). All of it is simulated, and the scenes are not those of the tables
+above, so compare only inside this one:
+
+| | Game scenes | New scenes backwards | Film | Large, fast things | False edges per million (fast) | Specks per million (scenes) | Wrong still text (scenes) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fluid look | 28.71 dB | 29.94 dB | 23.78 dB | 27.64 dB | 2,015 | 1,079 | 5.57% |
+| No network: nearest motion | 29.96 dB | 31.64 dB | 24.24 dB | 29.38 dB | 2,384 | 1,221 | 6.35% |
+| `c16-l2-aside-edges` (round 4) | 30.23 dB | 31.93 dB | 24.34 dB | 29.62 dB | 2,265 | 1,055 | 5.17% |
+| **`c16-fill-start`** | 30.37 dB | 32.13 dB | 24.56 dB | 29.93 dB | 2,189 | 1,064 | 5.09% |
+| `c8-fill-start` | 30.35 dB | 32.04 dB | 24.49 dB | 29.84 dB | 2,201 | 1,068 | 5.38% |
+
+| The bar | `c16-fill-start` | `c8-fill-start` |
+| --- | --- | --- |
+| 1. Fast: at least 0.3 dB more than round 4 | Met, just: 0.31 dB | Missed: 0.22 dB |
+| 1. Fast: no more false edges than the fluid look | **Missed: 9% more** | **Missed: 9% more** |
+| 1. Fast: no blocky pieces to see | **Missed** | **Missed** |
+| 2. Other scenes: at most 0.1 dB lower than round 4 | Met: 0.14 to 0.22 dB higher | Met: 0.11 to 0.15 dB higher |
+| 3. Specks and wrong still text: no more than the fluid look | Met, on film too | Met, on film too |
+| 4. At least 0.2 dB better than the rule without a network | Met: 0.41 dB in game scenes, 0.55 dB fast | Met: 0.39 and 0.46 dB |
+
+- **What it looks like.** In several of the 24 fast pictures, pieces that round 4 breaks up or smears are now cleaner, such as a coat
+  behind a moving edge and the grass between two hills. In others, ragged or blocky pieces still show along the edge of a large mover.
+- **One scene goes wrong in every model.** A character with a white sword, behind a large dark shape, ends up smeared and doubled. The
+  fluid look keeps it whole and is 2.4 to 2.7 dB better there. It is better in none of the other 23 fast scenes.
+- **The long run added less than the short ones suggested.** Against round 5 the new picture gave 1.05 dB in short trainings. Against round 4,
+  after a full training, it gives 0.31 dB.
+- **There is still room, but in choosing.** On eight large, fast scenes, always taking the closest picture, with the new one on offer, would give
+  31.04 dB. `c16-fill-start` gets 29.46 dB.
+- **On film the rule keeps up.** "Nearest motion, filled" scores 24.66 dB there, 0.1 dB more than `c16-fill-start`. It has more specks and wrong
+  still text than the fluid look in game scenes, so it is not ready either.
+
+So the models stay out of the app, and `mix.hlsl` does not get the new picture yet. If a later model passes, that picture has to be added there,
+matched with PyTorch, and timed on the GTX 1660 Ti. The target is still about 0.9 ms. The new search reads 72 places where `other()` reads 32, at 1/4
+size, and the clue about gaps 32 more. What that costs is not measured.
+
+**Next: real captures before more training.** Six rounds on made-up scenes now gain a few tenths of a dB each. Whether the smearing
+matters at the speeds real games have is not known, and neither is the time on a graphics card. Round 4 already runs as shaders, so
+`time.ps1` can time that one first.
 
 `mix.hlsl` does not have the new clue or the wider view. Since the models that use them are no better, it does not need them.
 
