@@ -13,7 +13,7 @@ import torch.nn.functional as F
 
 import data
 from model import ASIDE, PICTURES, aside, clues, follows, full, larger, other, saved
-from today import GATE, smooth
+from today import GATE, sample, smooth, spots
 
 
 def small(p):
@@ -22,6 +22,37 @@ def small(p):
 
 def blur(p, by):
     return F.avg_pool2d(p[None], by, 1, by // 2, count_include_pad=False)[0] if by > 1 else p
+
+
+def towards(v, trust, mover):
+    """Which way the nearby mover lies: the mean direction to trusted places that move like it, the nearest counting most."""
+    h, w = v.shape[1:]
+    y, x = (g.long() for g in spots(h, w, v))
+    to = torch.zeros_like(v)
+    for far in (4, 8, 16, 24):
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)):
+            jy, jx = (y + dy * far).clamp(0, h - 1), (x + dx * far).clamp(0, w - 1)
+            like = ((v[:, jy, jx] - mover).norm(dim=0, keepdim=True) < 4) & (trust[:, jy, jx] > 0.7)
+            to = to + like * v.new_tensor([dx, dy])[:, None, None] / (dx * dx + dy * dy) ** 0.5 / far
+    return to
+
+
+def leaves(v, trust, own, mover):
+    """Above 0 where the mover goes away from here, so that only the newer picture shows this place. Below 0 where it comes closer."""
+    to = towards(v, trust, mover)
+    return ((mover - own) * to).sum(0, keepdim=True) / to.norm(dim=0, keepdim=True).clamp_min(1e-6)
+
+
+def fields(s, own, mover):
+    """The same question put to the two motion fields: whose place there moves like the mover, and whose moves like own?"""
+    h, w = own.shape[1:]
+    y, x = (g + 0.5 for g in spots(h, w, own))
+    old = sample(s["forth"], x - own[0] / 8, y - own[1] / 8)
+    new = -sample(s["back"], x + own[0] / 8, y + own[1] / 8)
+    far = lambda p, q: (p - q).norm(dim=0, keepdim=True)
+    taken = far(new, mover) - far(old, mover)
+    kept = far(old, own) - far(new, own)
+    return taken, kept, taken + kept
 
 
 def ways(a, b, s):
@@ -43,6 +74,14 @@ def ways(a, b, s):
             old, new = (blur(small(m), 3) for m in follows(a, b, full(go, 4, size), full(block, 4, size), 1))
             pairs.append(new - old)
         out[f"follows, full size, {name}, 3x3"] = tuple(pairs)
+    pairs = ((back, away), (away, back))
+    out["which way the mover goes"] = tuple(leaves(v, trust, own, mover) for own, mover in pairs)
+    for i, n in enumerate(("mover", "own", "both")):
+        out[f"motion fields, {n}"] = tuple(fields(s, own, mover)[i] for own, mover in pairs)
+    unit = lambda g: g / g.abs().median().clamp_min(1e-6)
+    way, field, look = (out[n] for n in ("which way the mover goes", "motion fields, both", "follows, 1/4 size, trusted, 5x5"))
+    out["way and fields"] = tuple(unit(p).clamp(-3, 3) + unit(q).clamp(-3, 3) for p, q in zip(way, field))
+    out["way, fields and follows"] = tuple(unit(p).clamp(-3, 3) + unit(q).clamp(-3, 3) + unit(r).clamp(-3, 3) for p, q, r in zip(way, field, look))
     return out
 
 
