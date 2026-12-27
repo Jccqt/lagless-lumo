@@ -124,6 +124,12 @@ def main():
                 logs = torch.log(k.clamp_min(1e-9))
                 for heat in (0.5, 1.5, 2, 3):
                     tries[f"choice softened by {heat}"] = show(torch.softmax(logs / heat, 1))
+                # The rule of opening on top of the trained choice: towards the newer picture where a gap opens, the older where it closes.
+                for i, how in enumerate(("near", "most")):
+                    gap = larger(batch["gap"][:, i: i + 1])
+                    for push in (1, 3, 9):
+                        for pairs, lean in (("aside pair", (0, 0, 0, 0, -1, 1)), ("both pairs", (0, -1, 1, 0, -1, 1))):
+                            tries[f"gap rule, {how}, {pairs}, strength {push}"] = show(torch.softmax(logs + push * gap * gap.new_tensor(lean)[:, None, None], 1))
                 apart = lambda x, y: mean((x - y).abs().mean(1, keepdim=True), 4)
                 spread = sum(mean(k[:, i: i + 1], 4) * apart(batch[n], shown) for i, n in enumerate(ALL))
                 for limit in (4, 8, 16):
