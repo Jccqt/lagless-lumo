@@ -76,20 +76,21 @@ def opening(v, trust, how="near"):
     return total / weight.clamp_min(1e-6) if how == "near" else most
 
 
-RINGS = (1, 2, 3, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24)
+RINGS = (1, 2, 4, 6, 9, 12, 16, 20, 24)  # how far to look, in 1/4-size pixels
 
 
-def nearest(v, trust, sure=0.7):
+def nearest(v, trust, rings=RINGS, ways=8, sure=0.7):
     """The nearest motion that can be trusted, within 96 pixels, and 1 where there is one. A moving edge leaves a strip that can't be
     followed, from where the edge was to where it will be. Halfway in time the edge is in the middle of that strip,
     so every place in it belongs to the side it is closer to, whichever of the two is in front."""
     h, w = v.shape[1:]
     y, x = (g.long() for g in spots(h, w, v))
     best, found = v.clone(), (trust > sure).float()
-    for far in RINGS:
+    for far in rings:
         ring, most = best.clone(), torch.zeros_like(trust)
-        for i in range(16):
-            dx, dy = round(far * math.cos(i * math.pi / 8)), round(far * math.sin(i * math.pi / 8))
+        for i in range(ways):
+            turn = 2 * math.pi * i / ways
+            dx, dy = round(far * math.cos(turn)), round(far * math.sin(turn))
             jy, jx = (y + dy).clamp(0, h - 1), (x + dx).clamp(0, w - 1)
             there = trust[:, jy, jx]
             take = (there > sure) & (there > most)

@@ -13,7 +13,7 @@ import torch
 import torch.nn.functional as F
 
 import data
-from model import ASIDE, NEAR, PICTURES, RULES, aside, fill, fluid, full, moved, saved
+from model import ASIDE, NEAR, PICTURES, RULES, aside, fill, fluid, full, moved, nearest, saved
 from today import GATE, smooth
 
 SQUARE = 8
@@ -63,6 +63,9 @@ def main():
             shown["and nearest side, filled"] = pick(now + [fill(batch)[0][0]], m)
             shown["and other and nearest side"] = pick(now + [*more["other side"], *near], m)
             shown.update({"rule: " + n: RULES[n](batch)[0] for n in ("blend if no trust", "nearest motion", "nearest motion, filled")})
+            # The same rule with a search three times as thorough.
+            slow = moved(a, b, full(nearest(s["motion"], s["trust"], (1, 2, 3, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24), 16)[0], 4, size))
+            shown["rule: nearest motion, thorough"] = RULES["nearest motion"]({**batch, **{n: q[None] for n, q in zip(NEAR, slow)}})[0]
             shown["and both"] = pick(now + [*more["block guess"], *more["other side"]], m)
             hard = (F.interpolate(s["trust"][None], scale_factor=4) < 0.5) | (F.interpolate(s["marks"][None], scale_factor=4) > 0.1)
             for n, p in shown.items():
