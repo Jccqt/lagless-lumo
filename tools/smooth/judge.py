@@ -75,6 +75,7 @@ def main():
             gain = [10 * np.log10(f[0] / m[0]) for f, m in zip(rows["fluid look"], rows[n]) if f[0] and m[0]]
             print(f"{n} against the fluid look, picture by picture: better on {sum(g > 0 for g in gain)} of {len(gain)}, "
                   f"{min(gain):+.2f} to {max(gain):+.2f} dB, average {np.mean(gain):+.2f}")
+            print("  " + " ".join(f"{g:+.2f}" for g in gain))
         print("columns in the picture: clean look, fluid look,", ", ".join((*DRAWN, *nets)), "and the answer")
         print("share of the picture:", ", ".join(f"{p} {np.mean([w for w in q]):.1%}" for p, q in _share(items).items()))
     big = torch.cat(sheet, 1).clamp(0, 1)

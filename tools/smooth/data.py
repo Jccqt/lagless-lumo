@@ -86,6 +86,7 @@ def scene(shots, r, device, times=(-0.5, 0.0, 0.5), camera=True, fast=False):
         hw, hh = r.randint(120, 600), r.randint(40, 200)
         hud = (r.randint(0, W - hw), r.randint(0, H - hh), hw, hh, pick())
     noise = r.choice((0, 0.5, 1.0)) / 255
+    grain = torch.Generator(device).manual_seed(int(zoom * 1e12))  # the same scene always gets the same noise
     out = []
     for t in times:
         z = zoom * (1 + grow * t)
@@ -104,7 +105,7 @@ def scene(shots, r, device, times=(-0.5, 0.0, 0.5), camera=True, fast=False):
             hx, hy, hw, hh, look = hud
             p[:, hy: hy + hh, hx: hx + hw] = look[:, hy: hy + hh, hx: hx + hw]
         if t and noise:
-            p = p + noise * torch.randn_like(p)
+            p = p + noise * torch.randn(p.shape, generator=grain, device=p.device)
         out.append((p.clamp(0, 1) * 255).round().to(torch.uint8))
     return tuple(out)
 
