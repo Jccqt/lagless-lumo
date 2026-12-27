@@ -1,18 +1,57 @@
 """Quick checks with known answers, without a graphics card:  python check.py ../../training/screenshots"""
+import os
 import random
+import subprocess
 import sys
+import tempfile
 
 import torch
 
 import data
+import recording
 from model import Mix, covers, fluid, nearest, opening, other, strips, strips_filled, today
 from today import sample, smooth, spots
 from train import load, prepare
 
 
+def recorded(shots):
+    """A made-up recording: 30 fps, a still scene, a cut, 60 fps with a missing frame, then uneven 24 fps."""
+    shown = [(0, 0)] + [(0, 12 * k) for k in range(1, 21) for _ in range(2)] + [(0, 240)] * 20
+    shown += [(1, 8 * k) for k in range(40)] + [(2, 10 * k) for k in range(12) for _ in range(2 + k % 2)]
+    lost = shown.index((1, 160))
+    look = lambda at: shots[at[0]].roll(at[1], 2)
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "game.mp4")
+        run = subprocess.Popen(["ffmpeg", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{data.W}x{data.H}", "-r", "60", "-i", "-",
+                                "-vf", f"select='not(eq(n,{lost}))'", "-fps_mode", "passthrough", "-c:v", "libx264", "-preset", "veryfast",
+                                "-b:v", "20M", "-pix_fmt", "yuv420p", path], stdin=subprocess.PIPE)
+        for at in shown:
+            run.stdin.write(look(at).permute(1, 2, 0).contiguous().numpy().tobytes())
+        run.stdin.close()
+        assert run.wait() == 0
+        del shown[lost]
+        change, when = recording.changes(path)
+        assert len(change) == len(shown)
+        found, rate = recording.moments(change, when)
+        places = [[shown[i] for i in m[:3]] for m in found]
+        for a, b, c in places:
+            assert a[0] == b[0] == c[0] and b[1] - a[1] == c[1] - b[1] > 0, (a, b, c)
+        count = [sum(p[0][0] == k for p in places) for k in range(3)]
+        print(f"recording: {rate:.1f} pictures per second, usable moments: {count[0]} at 30 fps, {count[1]} at 60 fps, {count[2]} in the uneven part")
+        assert abs(rate - 60) < 1 and count[0] >= 12 and count[1] >= 25 and count[2] == 0
+        assert {m[3] for m, p in zip(found, places) if p[0][0] == 0} == {2} and {m[3] for m, p in zip(found, places) if p[0][0] == 1} == {1}
+        picked = recording.choose(found, change, 4, 0, False)
+        for m, three in zip(picked, recording.pictures(path, picked), strict=True):
+            for i, p in zip(m[:3], three):
+                off = ((p.float() - look(shown[i]).float()) ** 2).mean()
+                wrong = ((p.float() - look((shown[i][0], shown[i][1] + 8)).float()) ** 2).mean()
+                assert off < wrong / 4, (i, off, wrong)
+
+
 def main():
     torch.manual_seed(0)
     shots = data.screenshots(sys.argv[1])
+    recorded(shots)
     look = shots[0].float() / 255
     y, x = (g + 0.5 for g in spots(data.H, data.W, look))
     # The whole picture slides 24 pixels right and 10 up between the real pictures.
