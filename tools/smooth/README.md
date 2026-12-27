@@ -353,6 +353,11 @@ leaves jagged lines where the two sides meet, and more false edges than the flui
 That run also tested the lighter search used from here on, with 72 reads per place instead of 224. It costs 0.04 to 0.15 dB, because it can take
 the wrong side within 8 pixels of the middle of a strip.
 
+**The rule is not ready for the app by itself.** With still text on top, in game scenes, it has more specks than the fluid look (1,599 against
+1,397 per million) and more wrong still text (7.32% against 6.19%). On film it has slightly less of both
+([GitHub run](https://github.com/Jccqt/lagless-lumo/actions/runs/52056846533)). A model that uses its picture could inherit that, so point 3 of
+the bar below matters.
+
 **Short trainings with the new picture** (small models, 1,500 steps, 48 scenes, no film, four starts each, 16 test pictures of each kind;
 [first](https://github.com/Jccqt/lagless-lumo/actions/runs/52050766382), [second](https://github.com/Jccqt/lagless-lumo/actions/runs/52052595018) and [third run](https://github.com/Jccqt/lagless-lumo/actions/runs/52053837208)). "Counts from the start" means that the extra pictures
 begin with as much weight as the blend, instead of almost none:
