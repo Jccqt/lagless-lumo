@@ -161,7 +161,8 @@ def patch_motion(a, b, coarse):
 
 
 def precise(prev, cur):
-    """Halfway motion in full-size pixels [2,h/4,w/4] and how far to trust it [1,h/4,w/4]."""
+    """Halfway motion in full-size pixels [2,h/4,w/4] and how far to trust it [1,h/4,w/4].
+    Then the whole motion from the older picture to the newer one, and back."""
     both = []
     for a, b in ((prev, cur), (cur, prev)):
         motion = None
@@ -178,7 +179,7 @@ def precise(prev, cur):
     hx, hy = v[0] / 8, v[1] / 8
     off = (sample(prev[0], x - hx, y - hy) - sample(cur[0], x + hx, y + hy)).abs() * 255
     trust = around(agree[None] * torch.exp(-around(off, 1, "mean") / LOOK), 1, "min")
-    return v, around(trust, 2, "mean")
+    return v, around(trust, 2, "mean"), 4 * f, 4 * r
 
 
 def is_still(a, b):
@@ -227,11 +228,11 @@ def smooth(a, b):
     marks = (fit > ERR).float()
     share = marks.mean().item()
     marks = (around(around(marks, 2, "max"), 2, "mean") * 1.5).clamp(0, 1)
-    v, trust = precise(*quarter)
+    v, trust, forth, back = precise(*quarter)
     full = sample(torch.cat([v, trust]), x / 4, y / 4)
     return {"blend": total / weights,
             "older": sample(a, x - full[0] / 2, y - full[1] / 2),
             "newer": sample(b, x + full[0] / 2, y + full[1] / 2),
             "real": b, "still": is_still(a, b), "share": share,
-            "motion": v, "trust": trust, "marks": marks, "fit": fit, "before": quarter[0][0], "guesses": guesses,
+            "motion": v, "trust": trust, "marks": marks, "fit": fit, "before": quarter[0][0], "guesses": guesses, "forth": forth, "back": back,
             "block": block.permute(2, 0, 1)}
