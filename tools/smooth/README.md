@@ -25,8 +25,8 @@ what the real pictures hold, and before training it does exactly what the rules 
 - `front.py` tests what happens just ahead of a moving character when the camera stands still.
 - `check.py` tests all of it on pictures with known answers. GitHub runs it on every push that changes this folder.
 
-**To train:** open the [notebook on Google Colab](https://colab.research.google.com/github/Jccqt/lagless-lumo/blob/main/tools/smooth/colab.ipynb),
-pick the L4 GPU (or T4) under **Runtime > Change runtime type**, and choose **Runtime > Run all**.
+**To train:** open the [notebook on Google Colab](https://colab.research.google.com/github/Jccqt/lagless-lumo/blob/main/tools/smooth/colab.ipynb)
+and follow the steps at its top. Round 7 needs the L4 GPU and a free Hugging Face account.
 
 ## Where the pictures come from
 
@@ -36,10 +36,19 @@ Every sample is three pictures in a row. The middle one is hidden and is the rig
 | --- | --- | --- |
 | Made-up scenes from the [approved screenshots](../../training/screenshots/README.md): a sliding background with moving shapes, glows and a HUD | Digimon Story Time Stranger | Final Fantasy Resonance |
 | *Big Buck Bunny*, 60 fps version | 0:15 to 6:40 | 7:00 to 9:40 |
+| Recorded PC gameplay, from round 7 on: [24 games, five minutes each](https://huggingface.co/datasets/Shofo/shofo-gameplay-24-games) | 20 games | Palworld, Stardew Valley, Hades and Overcooked! 2 |
 
 Big Buck Bunny is © 2008 Blender Foundation, [www.blender.org](https://peach.blender.org/about/), 60 fps version © 2013
 Janus B. Kristensen, under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). The notebook downloads it from
 [Blender's own site](https://download.blender.org/demo/movies/BBB/). It is not in this repository.
+
+**Recorded gameplay.** The clips have 60 to 169 pictures a second (median of each game), at uneven times. `recording.py` takes three pictures about
+1/60 s apart, so hiding the middle one leaves the steps of a 30 fps game. Every second group of three is shrunk to 720 or 684 lines and
+stretched back, because most Switch games are softer than PC games.
+
+- **License:** the uploader, Shofo, gives the clips an MIT license that allows training and commercial use. Its page does not mention
+  permission from the publishers of the games. The clips are not in this repository and are not used on GitHub.
+- **It is not Switch footage.** Many of these games are played with a mouse, which turns the camera faster than a stick does.
 
 ## Results so far
 
@@ -429,9 +438,26 @@ So the models stay out of the app, and `mix.hlsl` does not get the new picture y
 matched with PyTorch, and timed on the GTX 1660 Ti. The target is still about 0.9 ms. The new search reads 72 places where `other()` reads 32, at 1/4
 size, and the clue about gaps 32 more. What that costs is not measured.
 
-**Next: real captures before more training.** Six rounds on made-up scenes now gain a few tenths of a dB each. Whether the smearing
-matters at the speeds real games have is not known, and neither is the time on a graphics card. Round 4 already runs as shaders, so
-`time.ps1` can time that one first.
+**Seventh training run: does real gameplay help?** Not run yet. Six rounds on made-up scenes ended up gaining a few tenths of a dB each, so this one
+changes only what the models learn from. Round 6's design in both sizes learns from made-up scenes and film, from recorded gameplay, and
+from half of each. Two starts each, 24,000 steps.
+
+Four games are never learned from. The first 40% of each clip picks a winner of each size: the highest dB among the models whose LPIPS is no worse
+than that of the fluid look and round 4. LPIPS estimates how different two pictures look to people, because dB alone rewards blur. The last 40% gives
+the winner its score. The bar, set before the run, against `c16-l2-aside-edges` (round 4):
+
+1. The four games: at least 0.3 dB more on average, and no game worse than the fluid look.
+2. The four games: LPIPS no worse than the fluid look or round 4, no more false edges than the fluid look, and no blocky pieces to see.
+3. Made-up scenes and film: at most 0.2 dB lower.
+4. Specks and wrong still text: no more than the fluid look.
+
+If real gameplay gains less than 0.1 dB over made-up scenes, or less than another start changes, then the pictures to learn from are not what holds the
+models back, and the motion search is the next suspect.
+
+Two costs are ready for round 8: `choose` makes a soft blend pay for the wrong picture in it, and `lpips` makes looking different cost something.
+
+**A model that passes still has to prove itself on a Switch.** Whether the smearing matters at the speeds of a real Switch game is not known, and
+neither is the time on a graphics card. Round 4 already runs as shaders, so `time.ps1` can time that one first.
 
 `mix.hlsl` does not have the new clue or the wider view. Since the models that use them are no better, it does not need them.
 
@@ -465,6 +491,5 @@ spread over the recording, once at the 24 that change most. The numbers and the 
 
 ## Still open
 
-- Neither source is real captured gameplay at 60 fps, which the roadmap asks for before judging the result. The tool for it is
-  ready, but no real recording has been judged yet.
+- No recording from a Switch has been judged yet. The [tool for it](#judge-a-real-game) is ready.
 - The time on a graphics card, for the model and for the two fixes.
