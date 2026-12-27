@@ -217,7 +217,7 @@ float4 MixPS(VsOut i) : SV_Target {
     const float2 p = i.pos.xy;
     const float3 real = curRgb.Load(int3(ip, 0)).rgb;
     if (confIn.Load(int3(0, 0, 0)) > kGate) return float4(real, 1.0);
-    if (histIn.Load(int3(ip, 0)) >= kHistoryFrames || IsStill(ip)) return float4(real, 1.0);
+    if (IsStill(ip) || IsHud(ip)) return float4(real, 1.0);
     const float4 m = PreciseAt(p * 0.25);
     float3 older, newer;
     Moved(p, m.xy, older, newer);

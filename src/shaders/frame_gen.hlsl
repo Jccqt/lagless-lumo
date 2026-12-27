@@ -20,8 +20,8 @@
 //    pixels share their guesses, so edges bend smoothly instead of breaking
 //    into pieces. In the "clean" look, marked areas show the newer real
 //    frame instead (they move at 30 fps there, but never ghost); in the
-//    "fluid" look they stay blended. Still pixels, and HUD pixels that have
-//    stayed still for a while (HistoryCS), come straight from the newer
+//    "fluid" look they stay blended. Still pixels, and HUD pixels (still for
+//    a while, see HistoryCS and IsHud), come straight from the newer
 //    frame. If too much is marked (a fast turn), the whole in-between frame
 //    is the newer real frame.
 //
@@ -79,6 +79,7 @@ static const int kStillAround = 6;         // ... and this many of the 3x3 aroun
 static const float kHistoryStill = 4.0;    // "still" for the HUD history
 static const float kHistoryFrames = 6.0;   // still this many real frames in a row: treat as HUD
 static const float kSpread = 12.0;         // ComposePS: how far a block's guess reaches, in pixels
+static const float kCameLevels = 24.0;     // what is new here matches where it came from: something moved in
 
 float Luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 
@@ -424,6 +425,41 @@ bool IsStill(int2 p) {
     return same >= kStillAround;
 }
 
+// Whether what the newer frame shows around a pixel was somewhere else in the
+// older one, a nearby guess away. True for a character that walked there, not
+// for HUD text that just changed.
+bool CameFromElsewhere(int2 ip) {
+    const float2 inv = 1.0 / float2(srcSize);
+    const int2 nearest = NearestBlock(float2(ip / 2) * 2.0 + 1.0);
+    float now[9];
+    [unroll] for (int n = 0; n < 9; ++n) {
+        const int2 at = clamp(ip + int2(n % 3 - 1, n / 3 - 1) * 2, int2(0, 0), srcSize - 1);
+        now[n] = Luma(curRgb.Load(int3(at, 0)).rgb);
+    }
+    float best = 1e9;
+    [loop] for (int k = 0; k < 9; ++k) {
+        const float2 v = CandidateMotion(CandidateBlock(nearest, k));
+        if (dot(v, v) <= 1.0) continue;
+        float off = 0.0;
+        [unroll] for (int m = 0; m < 9; ++m) {
+            const float2 at = float2(ip) + 0.5 + float2(m % 3 - 1, m / 3 - 1) * 2.0 - v;
+            off += abs(Luma(prevRgb.SampleLevel(linearSampler, at * inv, 0).rgb) - now[m]);
+        }
+        best = min(best, off * (255.0 / 9.0));
+    }
+    return best < kCameLevels;
+}
+
+// A pixel that was still for a while counts as HUD. The background just ahead
+// of a walking character was still too, but it is not HUD: copying it would
+// put the character's front edge in its new place while the rest is halfway.
+bool IsHud(int2 ip) {
+    if (histIn.Load(int3(ip, 0)) < kHistoryFrames) return false;
+    const float d = Luma(prevRgb.Load(int3(ip, 0)).rgb) - Luma(curRgb.Load(int3(ip, 0)).rgb);
+    [branch] if (abs(d) * 255.0 < kHistoryStill) return true;
+    return !CameFromElsewhere(ip);
+}
+
 struct VsOut {
     float4 pos : SV_Position;
     float2 uv : TEXCOORD0;
@@ -443,7 +479,7 @@ float4 ComposePS(VsOut i) : SV_Target {
 
     // Still pixels, and HUD pixels that have been still for a while, come
     // straight from the newer frame, so text and icons stay crisp.
-    if (histIn.Load(int3(ip, 0)) >= kHistoryFrames || IsStill(ip)) return float4(b0, 1.0);
+    if (IsStill(ip) || IsHud(ip)) return float4(b0, 1.0);
 
     // The half-size pixel holding this one decides which 9 guesses to use,
     // so the scores in the cost textures match them.

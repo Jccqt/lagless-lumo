@@ -99,23 +99,23 @@ fix: 2,964 to 601 specks per million pixels, still text wrong 2.37% to 2.53%, 31
 | Fluid look | 31.33 dB | 33.88 dB |
 | `c16-l2-mix`, trained before the fix | 33.64 dB | 37.95 dB |
 
-**A second bug: characters shown twice when the camera stands still.** The fix waits in
-[pull request 21](https://github.com/Jccqt/lagless-lumo/pull/21) for a test in a real game, so the app does not have it yet. To protect HUD
-text, Smooth mode also copies every pixel that was still for six real pictures. The background just ahead of a walking
-character was still too, so the character's front edge jumps to its new place while the rest moves halfway. With the fix, a
+**A second bug: characters shown twice when the camera stands still, now fixed** in
+[pull request 21](https://github.com/Jccqt/lagless-lumo/pull/21). It still needs a look in a real game. To protect HUD text, Smooth mode also
+copied every pixel that was still for six real pictures. The background just ahead of a walking
+character was still too, so the character's front edge jumped to its new place while the rest moved halfway. Now a
 long-still pixel that just changed is copied only if its new content did not come from somewhere nearby in the older picture. `front.py` on
 eight game scenes that played no part in choosing the rule
 ([GitHub run](https://github.com/Jccqt/lagless-lumo/actions/runs/51790400597)):
 
 | Look and rule | Front edge wrong | Text that just changed shows a double | Picture |
 | --- | ---: | ---: | ---: |
-| Clean, in the app | 49.7% | 0.1% | 27.61 dB |
-| **Clean, with the fix** | 36.3% | 0.2% | 28.10 dB |
-| Fluid, in the app | 49.7% | 2.7% | 28.96 dB |
-| **Fluid, with the fix** | 27.3% | 7.5% | 30.85 dB |
+| Clean, before | 49.7% | 0.1% | 27.61 dB |
+| **Clean, now** | 36.3% | 0.2% | 28.10 dB |
+| Fluid, before | 49.7% | 2.7% | 28.96 dB |
+| **Fluid, now** | 27.3% | 7.5% | 30.85 dB |
 | Fluid, never copy a changed pixel | 22.8% | 52.4% | 31.23 dB |
 
-With the fix, the app's own shader (WARP, a made-up character walking 12 pixels a frame) went from 58.2 to 37.7 levels off at the
+The app's own shader (WARP, a made-up character walking 12 pixels a frame) went from 58.2 to 37.7 levels off at the
 front edge in the clean look, and to 11.7 in the fluid look. The clean look gains less because it shows the newer picture
 where no guess fits. Some front edges keep a few small wrong pieces. In the fluid look, a little more of the text that
 just changed doubles for one picture. The time on a graphics card is not measured. Training is not affected:
