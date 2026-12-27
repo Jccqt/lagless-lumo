@@ -115,7 +115,7 @@ def main():
                     add(name, f"place: {n}: lost", lost[where].sum() / lost.sum())
                     add(name, f"place: {n}: harm", harm[where].sum() / harm.sum())
                 # Does the training loss see the harm? Squares of 32 pixels that are clearly further off than the fluid look.
-                worse = (mean(off(shown), TILE) - mean(off(base), TILE)) * 1.0
+                worse = mean(off(shown), TILE) - mean(off(base), TILE)
                 clear = worse > 2e-4
                 mine = cost(shown, t, TILE)
                 add(name, "loss prefers the model where it is clearly worse", (worse * (mine < flat_cost))[clear].sum() / worse[clear].sum().clamp_min(1e-9))
