@@ -461,7 +461,7 @@ spread over the recording, once at the 24 that change most. The numbers and the 
 - **At 60 fps** this is the same game as if it ran at 30 fps, which is what Smooth mode is for. **At 30 fps** the step is twice as
   large as in the app, so the test is harder than live play.
 - The HUD history is not part of it, so still text looks worse here than in the app.
-- It runs on the processor and does not measure speed. `time.ps1` does that.
+- It runs on the processor, so expect about ten minutes (an estimate). It does not measure speed. `time.ps1` does that.
 
 ## Still open
 
