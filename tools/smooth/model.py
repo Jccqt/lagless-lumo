@@ -1,4 +1,5 @@
 """The mixing model: decides, place by place, which picture Smooth mode should trust."""
+import math
 import os
 
 import torch
@@ -72,6 +73,39 @@ def opening(v, trust, how="near"):
             total, weight = total + sure * apart / far, weight + sure / far
             most = torch.where(sure & (apart.abs() > most.abs()), apart, most)
     return total / weight.clamp_min(1e-6) if how == "near" else most
+
+
+RINGS = (1, 2, 3, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24)
+
+
+def nearest(v, trust, sure=0.7):
+    """The nearest motion that can be trusted, within 96 pixels, and 1 where there is one. A moving edge leaves a strip that can't be
+    followed, from where the edge was to where it will be. Halfway in time the edge is in the middle of that strip,
+    so every place in it belongs to the side it is closer to, whichever of the two is in front."""
+    h, w = v.shape[1:]
+    y, x = (g.long() for g in spots(h, w, v))
+    best, found = v.clone(), (trust > sure).float()
+    for far in RINGS:
+        ring, most = best.clone(), torch.zeros_like(trust)
+        for i in range(16):
+            dx, dy = round(far * math.cos(i * math.pi / 8)), round(far * math.sin(i * math.pi / 8))
+            jy, jx = (y + dy).clamp(0, h - 1), (x + dx).clamp(0, w - 1)
+            there = trust[:, jy, jx]
+            take = (there > sure) & (there > most)
+            ring, most = torch.where(take, v[:, jy, jx], ring), torch.where(take, there, most)
+        new = (found == 0) & (most > 0)
+        best, found = torch.where(new, ring, best), torch.where(new, 1.0, found)
+    return best, found
+
+
+def filled(a, b, s, soft=8):
+    """A picture for those strips without a network: the nearest trusted motion, from the newer real picture where a gap opens and
+    the older one where it closes. soft: how many pixels of gap it takes to choose only one."""
+    v, found = nearest(s["motion"], s["trust"])
+    size = a.shape[1:]
+    older, newer = moved(a, b, full(v, 4, size))
+    side = full((opening(s["motion"], s["trust"]) / soft).clamp(-1, 1) / 2 + 0.5, 4, size)
+    return older, newer, torch.lerp(older, newer, side), full(found, 4, size)
 
 
 def follows(a, b, v, u, by):
