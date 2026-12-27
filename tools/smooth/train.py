@@ -4,8 +4,8 @@
 
 Learns from scenes made of Digimon screenshots and the first part of the film.
 Tested on scenes made of Final Fantasy screenshots and the last part of the film.
-Some scenes have large things that move fast, where the round 2 model could fall apart. Round 5 learns from
-more pictures, and gives the model a clue about which real picture is right beside a mover (covers in model.py).
+Some scenes have large things that move fast, where the round 2 model could fall apart. Round 6 offers the model
+better pictures beside a mover: moved like the nearest place where the motion can be trusted (nearest and fill in model.py).
 """
 import argparse
 import os
@@ -18,17 +18,17 @@ from PIL import Image
 
 import data
 from astext import write
-from model import ASIDE, PICTURES, Mix, aside, false_edges, fluid, saved, today
+from model import ASIDE, NEAR, PICTURES, RULES, Mix, aside, false_edges, fluid, saved, today
 from today import GATE, smooth
 
-# How many channels, then: with the clue of covers, looking further out, three layers instead of two, and the same again
-# with another start, to see how much is luck. "more" has none of them. The most useful ones come first.
-VERSIONS = ["c16-covers-wide", "c8-covers-wide", "c16-covers-wide-again", "c8-covers-wide-again", "c16-covers-wide-deep", "c16-wide"]
+# How many channels, then: the extra picture of fill in model.py, counting from the start, and the same again with another
+# start, to see how much is luck. Other parts a name can have are in main. The most useful ones come first.
+VERSIONS = ["c16-fill-start", "c8-fill-start", "c16-fill-start-again", "c8-fill-start-again"]
 EDGES = 2
 PIECE, PIECES = 384, 3  # to learn from: this many squares of this size from every triple, so many more triples fit
 BEFORE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models")
-WHOLE = PICTURES + ASIDE + ("answer",)
-SMALL = ("trust", "marks", "fit", "before", "differ", "covers")
+WHOLE = PICTURES + ASIDE + NEAR + ("answer",)
+SMALL = ("trust", "marks", "fit", "before", "differ", "covers", "gap", "near_differ")
 
 
 def place(item, size, r):
@@ -39,8 +39,9 @@ def place(item, size, r):
     return tries[int(worth[1] > worth[0])]
 
 
-def prepare(triples, device, keep_all, cut=None):
-    """Runs today's Smooth mode on every triple and keeps what the model needs. cut: only keep a few squares, picked with it."""
+def prepare(triples, device, keep_all, cut=None, leave=()):
+    """Runs today's Smooth mode on every triple and keeps what the model needs. cut: only keep a few squares, picked with it.
+    leave: pictures no model needs, to save memory."""
     out, skipped = [], 0
     for a, m, b in triples:
         a, m, b = (p.to(device).float() / 255 for p in (a, m, b))
@@ -50,7 +51,7 @@ def prepare(triples, device, keep_all, cut=None):
             skipped += 1
             continue
         s.update(aside(a, b, s), answer=m)
-        one = {n: (s[n].clamp(0, 1) * 255).round().to(torch.uint8) for n in WHOLE}
+        one = {n: (s[n].clamp(0, 1) * 255).round().to(torch.uint8) for n in WHOLE if n not in leave}
         one.update({n: s[n].half() for n in SMALL}, still=s["still"])
         for x, y in [place(one, PIECE, cut) for _ in range(PIECES)] if cut else ():
             by = lambda n: 4 if n in SMALL else 1
@@ -63,7 +64,7 @@ def prepare(triples, device, keep_all, cut=None):
 def load(items, spots=None, size=0):
     """A batch: whole pictures, or squares of size pixels at the given (left, top)."""
     out = {}
-    for n in WHOLE + SMALL + ("still",):
+    for n in items[0]:
         by = 4 if n in SMALL else 1
         cut = [i[n] if spots is None else i[n][:, y // by: (y + size) // by, x // by: (x + size) // by]
                for i, (x, y) in zip(items, spots or [(0, 0)] * len(items))]
@@ -147,7 +148,7 @@ def main():
     a.add_argument("--film", default="", help="a 60 fps film, or leave it out")
     a.add_argument("--film-parts", type=float, nargs=4, default=(15, 400, 420, 580), help="learn from, to, test from, to (seconds)")
     a.add_argument("--out", required=True)
-    a.add_argument("--steps", type=int, default=60000)
+    a.add_argument("--steps", type=int, default=24000)
     a.add_argument("--count", type=int, default=240, help="triples to learn from, for each source")
     a.add_argument("--fast", type=int, default=320, help="more triples to learn from, with large things that move fast")
     a.add_argument("--film-count", type=int, default=240, help="triples to learn from in the film")
@@ -160,17 +161,18 @@ def main():
     os.makedirs(o.out, exist_ok=True)
     torch.manual_seed(0)
     start, cut = time.time(), np.random.default_rng(1)
+    leave = ASIDE if all({"pair", "fill"} & set(v.split("-")) for v in o.versions) else ()
     game = lambda name: os.path.join(o.pictures, name)
     with torch.no_grad():
-        items, skipped = prepare(data.scenes(game("digimon-story-time-stranger"), o.count, 1, o.device), o.device, False, cut)
+        items, skipped = prepare(data.scenes(game("digimon-story-time-stranger"), o.count, 1, o.device), o.device, False, cut, leave)
         print(f"squares of scenes to learn from: {len(items)}, left out {skipped}, {time.time() - start:.0f} s", flush=True)
-        more, skipped = prepare(data.scenes(game("digimon-story-time-stranger"), o.fast, 5, o.device, True), o.device, False, cut)
+        more, skipped = prepare(data.scenes(game("digimon-story-time-stranger"), o.fast, 5, o.device, True), o.device, False, cut, leave)
         print(f"squares of fast scenes to learn from: {len(more)}, left out {skipped}, {time.time() - start:.0f} s", flush=True)
         items += more
         tests = {name: prepare(data.scenes(game("final-fantasy-resonance"), o.tests, seed, o.device, fast), o.device, True)[0]
                  for name, seed, fast in (("game scenes", 2, False), ("fast scenes", 6, True))}
         if o.film:
-            more, skipped = prepare(data.film(o.film, *o.film_parts[:2], o.film_count, 3), o.device, False, cut)
+            more, skipped = prepare(data.film(o.film, *o.film_parts[:2], o.film_count, 3), o.device, False, cut, leave)
             print(f"squares of film to learn from: {len(more)}, left out {skipped}, {time.time() - start:.0f} s", flush=True)
             items += more
             tests["film"] = prepare(data.film(o.film, *o.film_parts[2:], o.tests, 4), o.device, True)[0]
@@ -181,7 +183,7 @@ def main():
     line = lambda name, where, r: f"{name:22} {where:12} {r[0]:7.2f} {r[1]:8.4f} {r[2]:11.2f} {r[3]:11.0f}"
     table = [f"{'':22} {'tested on':12} {'dB':>7} {'SSIM':>8} {'hard places':>11} {'false edges':>11}"]
     before = saved([os.path.join(BEFORE, n + ".txt") for n in ("c16-l2-mix-2", "c16-l2-aside-edges")], o.device)
-    for name, show in (("newer real picture", lambda s: s["real"]), ("clean look today", today), ("fluid look today", fluid), ("best pick (limit)", best_pick), *before.items()):
+    for name, show in (("newer real picture", lambda s: s["real"]), ("clean look today", today), ("fluid look today", fluid), *((n, RULES[n]) for n in ("nearest motion", "nearest motion, filled")), ("best pick (limit)", best_pick), *before.items()):
         table += [line(name, n, score(show, t)) for n, t in tests.items()]
     print("\n".join(table), flush=True)
     small = {}
@@ -190,7 +192,8 @@ def main():
         seed = o.seed + ("again" in more)
         torch.manual_seed(seed)
         channels = int(channels[1:])
-        options = {"channels": channels, "layers": 3 if "deep" in more else 2, "moves": False, "aside": True, "covers": "covers" in more, "wide": "wide" in more}
+        options = {"channels": channels, "layers": 3 if "deep" in more else 2, "moves": False, "aside": True, "covers": "covers" in more, "wide": "wide" in more, "gap": "gap" in more,
+                   "near": "pair" if "pair" in more else "fill" if "fill" in more else "", "start": "start" in more}
         net = Mix(**options).to(o.device)
         print(f"\n=== {name}, {sum(p.numel() for p in net.parameters())} numbers", flush=True)
         fit(net, items, o.steps, o.batch, 288, seed, EDGES)

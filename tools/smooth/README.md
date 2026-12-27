@@ -20,6 +20,7 @@ what the real pictures hold, and before training it does exactly what the rules 
 - `still.py` tests safer rules for pixels that count as still.
 - `clue.py` tests which clue knows the right one of two pictures, without training.
 - `limit.py` asks how much better any model could get with more pictures to choose from, without training.
+- `why.py` splits a trained model's error by cause, without training.
 - `front.py` tests what happens just ahead of a moving character when the camera stands still.
 - `check.py` tests all of it on pictures with known answers. GitHub runs it on every push that changes this folder.
 
@@ -312,8 +313,124 @@ those of the tables above, so compare only inside this one:
   the time in game scenes and 66% with large, fast things. Round 4 managed 57% and 61%.
 - **There is still room.** Always choosing the closest picture would give 31.00 dB on eight large, fast scenes. These models get about 29.
 
-**Before a sixth run,** find out why the models choose wrong, starting with the pictures where they lose to the fluid look. Try each
-idea in a short training first. A long run is worth it only if the gain is clearly larger than what another start changes.
+**Why the models choose wrong** (all simulated). `why.py` splits the error of a trained model by cause, on 8 to 12 pictures
+of each kind ([first run](https://github.com/Jccqt/lagless-lumo/actions/runs/52050284789), [second run](https://github.com/Jccqt/lagless-lumo/actions/runs/52051618770)). Most of the numbers are for `c16-l2-aside-edges`:
+
+| Suspect | Finding | Cause? |
+| --- | --- | --- |
+| The places beside moving edges | In scenes, the 17% to 22% of the picture where two motions meet holds 74% to 87% of the error that a better choice would avoid | **Yes** |
+| The pictures on offer there | The model mostly shows the soft blend where a neighbour's motion was right: 43% to 52% of the avoidable error in scenes | **Yes** |
+| The loss | It prefers the model where the model is clearly worse than the fluid look in only 1% to 5% of that harm | No |
+| The scenes to learn from | On new scenes from the game it learned from, as much of the error is avoidable as on the test game | No |
+| Jumps in the hard choice of `other()` | 1% of the avoidable error in fast scenes | No |
+| Very bright areas | 2% of the avoidable error in fast scenes | No, though they look bad |
+| Only the side (older or newer) or only the motion is wrong | Making one of them right everywhere gives at most 0.4 dB, and sometimes nothing | Not alone |
+
+**Falling back to the fluid look does not help.** Going back wherever the fluid look is closer, which needs the answer, gives 0.04 to 0.4 dB.
+Every real rule for it that was tried made fast scenes worse.
+
+**The right motion is the nearest one, not the most different one.** A moving edge leaves a strip that can't be followed, from where the
+edge was to where it will be. Halfway in time the edge is in the middle of that strip, so every place belongs to the side it is closer to.
+`other()` offered the motion that differs most instead. Which real picture to use follows from the motions too: where they pull apart, only the
+newer one shows what appears, and where they close in, only the older one still shows what gets covered. That picks the right one
+of two 69% of the time in game scenes and 80% in large, fast ones, where `c16-covers-wide-again` manages 60% and 66%
+([GitHub run](https://github.com/Jccqt/lagless-lumo/actions/runs/52050648810)).
+
+`nearest` and `fill` in `model.py` make one picture from this, without a network. `check.py` tests it on a square that slides over a still
+picture: beside its edges the fluid look scores 22.1 dB and the new rules 23.6 and 24.7 dB. `judge.py` on twelve pictures of each kind
+([GitHub run](https://github.com/Jccqt/lagless-lumo/actions/runs/52052595049)):
+
+| | Game scenes | Large, fast things | Film | False edges per million (fast) |
+| --- | ---: | ---: | ---: | ---: |
+| Fluid look | 28.12 dB | 27.37 dB | 30.23 dB | 2,213 |
+| **No network: nearest motion** | 29.88 dB | 29.78 dB | 32.18 dB | 2,388 |
+| `c16-l2-aside-edges` (round 4) | 30.19 dB | 30.01 dB | 32.72 dB | 2,158 |
+
+In the pictures, the rule keeps things that the fluid look and round 4 smear, such as a sword and hair at the edge of a moving shape. It
+leaves jagged lines where the two sides meet, and more false edges than the fluid look. On
+[eight other pictures of each kind](https://github.com/Jccqt/lagless-lumo/actions/runs/52053837221) it was
+0.1 dB behind round 4 in game scenes and 0.9 dB behind with large, fast things.
+That run also tested the lighter search used from here on, with 72 reads per place instead of 224. It costs 0.04 to 0.15 dB, because it can take
+the wrong side within 8 pixels of the middle of a strip.
+
+**The rule is not ready for the app by itself.** With still text on top, in game scenes, it has more specks than the fluid look (1,599 against
+1,397 per million) and more wrong still text (7.32% against 6.19%). On film it has slightly less of both
+([GitHub run](https://github.com/Jccqt/lagless-lumo/actions/runs/52056846533)). A model that uses its picture could inherit that, so point 3 of
+the bar below matters.
+
+**Short trainings with the new picture** (small models, 1,500 steps, 48 scenes, no film, four starts each, 16 test pictures of each kind;
+[first](https://github.com/Jccqt/lagless-lumo/actions/runs/52050766382), [second](https://github.com/Jccqt/lagless-lumo/actions/runs/52052595018) and [third run](https://github.com/Jccqt/lagless-lumo/actions/runs/52053837208)). "Counts from the start" means that the extra pictures
+begin with as much weight as the blend, instead of almost none:
+
+| | Game scenes | Large, fast things | Each start (fast) |
+| --- | ---: | ---: | --- |
+| As round 5 (`c8-covers-wide`) | 31.17 dB | 30.39 dB | 30.63, 29.73, 30.62, 30.56 |
+| With the clue about gaps instead (`c8-gap-wide`) | 31.36 dB | 30.46 dB | 30.59, 30.11, 30.54, 30.60 |
+| As round 5, counts from the start | 31.07 dB | 30.46 dB | 30.42, 30.47, 30.67, 30.27 |
+| Both pictures of the nearest motion, and the clue | 31.79 dB | 31.14 dB | 31.14, 31.02, 31.22, 31.19 |
+| **The new picture, counts from the start (`c8-fill-start`)** | 32.03 dB | 31.26 dB | 31.21, 31.36, 31.27, 31.21 |
+| The same, with the clue and the wider view | 31.47 dB | 30.97 dB | 30.91, 31.17, 31.05, 30.75 |
+| The same as that, with the slower search | 31.88 dB | 31.19 dB | 31.08, 31.18, 31.29, 31.20 |
+| `c16-l2-aside-edges`, fully trained | 32.26 dB | 31.21 dB | |
+
+- **The pictures on offer were the problem.** The new one gives about 0.9 dB, more than another start changes. The clue and the
+  weight at the start give nothing clear by themselves.
+- **The simplest version is the best one.** The model itself does not have to see the clue, or look further out.
+- **It holds with four fresh starts** ([GitHub run](https://github.com/Jccqt/lagless-lumo/actions/runs/52055559158)): 31.31, 31.23, 31.30 and 31.28 dB on
+  large, fast things, against 30.59, 30.47, 29.48 and 30.39 dB as round 5. In game scenes, 32.12 against 30.87 dB on average.
+- **A few minutes of training now match round 4 on large, fast things.** They stay 0.1 dB behind it in game scenes. Whether a long run adds
+  to that is what round 6 has to show.
+
+**Sixth training run.** Both sizes of the simplest version, two starts each, 24,000 steps, and the pictures of round 5. It took about 30
+minutes on Colab.
+The bar, set before the run. All of it is judged in one GitHub run, on scenes no run has used before (`judge.py` seeds 3012, 3300 backwards
+and 3500 fast with 24 pictures, `still.py` seed 3012), against `c16-l2-aside-edges`, the best model so far:
+
+1. Large, fast things: at least 0.3 dB more, no more false edges than the fluid look, and no blocky pieces to see.
+2. Game scenes, new scenes backwards and film: at most 0.1 dB lower.
+3. Specks and wrong still text: no more than the fluid look.
+4. At least 0.2 dB better than the rule without a network on game scenes and on large, fast things. Otherwise the rule is the better choice.
+
+**Result: it missed its bar, by the first point.** The new models score higher than round 4 in every kind of scene, but not cleanly enough.
+The best of each size was picked from the Colab table, then judged on new pictures
+([GitHub run](https://github.com/Jccqt/lagless-lumo/actions/runs/52071313139)). All of it is simulated, and the scenes are not those of the tables
+above, so compare only inside this one:
+
+| | Game scenes | New scenes backwards | Film | Large, fast things | False edges per million (fast) | Specks per million (scenes) | Wrong still text (scenes) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fluid look | 28.71 dB | 29.94 dB | 23.78 dB | 27.64 dB | 2,015 | 1,079 | 5.57% |
+| No network: nearest motion | 29.96 dB | 31.64 dB | 24.24 dB | 29.38 dB | 2,384 | 1,221 | 6.35% |
+| `c16-l2-aside-edges` (round 4) | 30.23 dB | 31.93 dB | 24.34 dB | 29.62 dB | 2,265 | 1,055 | 5.17% |
+| **`c16-fill-start`** | 30.37 dB | 32.13 dB | 24.56 dB | 29.93 dB | 2,189 | 1,064 | 5.09% |
+| `c8-fill-start` | 30.35 dB | 32.04 dB | 24.49 dB | 29.84 dB | 2,201 | 1,068 | 5.38% |
+
+| The bar | `c16-fill-start` | `c8-fill-start` |
+| --- | --- | --- |
+| 1. Fast: at least 0.3 dB more than round 4 | Met, just: 0.31 dB | Missed: 0.22 dB |
+| 1. Fast: no more false edges than the fluid look | **Missed: 9% more** | **Missed: 9% more** |
+| 1. Fast: no blocky pieces to see | **Missed** | **Missed** |
+| 2. Other scenes: at most 0.1 dB lower than round 4 | Met: 0.14 to 0.22 dB higher | Met: 0.11 to 0.15 dB higher |
+| 3. Specks and wrong still text: no more than the fluid look | Met, on film too | Met, on film too |
+| 4. At least 0.2 dB better than the rule without a network | Met: 0.41 dB in game scenes, 0.55 dB fast | Met: 0.39 and 0.46 dB |
+
+- **What it looks like.** In several of the 24 fast pictures, pieces that round 4 breaks up or smears are now cleaner, such as a coat
+  behind a moving edge and the grass between two hills. In others, ragged or blocky pieces still show along the edge of a large mover.
+- **One scene goes wrong in every model.** A character with a white sword, behind a large dark shape, ends up smeared and doubled. The
+  fluid look keeps it whole and is 2.4 to 2.7 dB better there. It is better in none of the other 23 fast scenes.
+- **The long run added less than the short ones suggested.** Against round 5 the new picture gave 1.05 dB in short trainings. Against round 4,
+  after a full training, it gives 0.31 dB.
+- **There is still room, but in choosing.** On eight large, fast scenes, always taking the closest picture, with the new one on offer, would give
+  31.04 dB. `c16-fill-start` gets 29.46 dB.
+- **On film the rule keeps up.** "Nearest motion, filled" scores 24.66 dB there, 0.1 dB more than `c16-fill-start`. It has more specks and wrong
+  still text than the fluid look in game scenes, so it is not ready either.
+
+So the models stay out of the app, and `mix.hlsl` does not get the new picture yet. If a later model passes, that picture has to be added there,
+matched with PyTorch, and timed on the GTX 1660 Ti. The target is still about 0.9 ms. The new search reads 72 places where `other()` reads 32, at 1/4
+size, and the clue about gaps 32 more. What that costs is not measured.
+
+**Next: real captures before more training.** Six rounds on made-up scenes now gain a few tenths of a dB each. Whether the smearing
+matters at the speeds real games have is not known, and neither is the time on a graphics card. Round 4 already runs as shaders, so
+`time.ps1` can time that one first.
 
 `mix.hlsl` does not have the new clue or the wider view. Since the models that use them are no better, it does not need them.
 
