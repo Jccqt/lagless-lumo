@@ -11,6 +11,7 @@ from today import sample, shrink, spots
 
 PICTURES = ("blend", "older", "newer", "real")
 ASIDE = ("aside_older", "aside_newer")  # the same two, moved like the other side of a nearby edge
+NEAR = ("near_older", "near_newer")  # and moved like the nearest place where the motion can be trusted
 CLUES = 9
 
 
@@ -98,14 +99,11 @@ def nearest(v, trust, sure=0.7):
     return best, found
 
 
-def filled(a, b, s, soft=8):
-    """A picture for those strips without a network: the nearest trusted motion, from the newer real picture where a gap opens and
-    the older one where it closes. soft: how many pixels of gap it takes to choose only one."""
-    v, found = nearest(s["motion"], s["trust"])
-    size = a.shape[1:]
-    older, newer = moved(a, b, full(v, 4, size))
-    side = full((opening(s["motion"], s["trust"]) / soft).clamp(-1, 1) / 2 + 0.5, 4, size)
-    return older, newer, torch.lerp(older, newer, side), full(found, 4, size)
+def fill(s):
+    """The two pictures of NEAR as one, without a network: from the newer one where a gap opens, the older one where it closes.
+    Then the same the wrong way around. 8 pixels of gap are enough to choose only one."""
+    side = (larger(s["gap"][:, :1]) * 4).clamp(-1, 1) / 2 + 0.5
+    return torch.lerp(s[NEAR[0]], s[NEAR[1]], side), torch.lerp(s[NEAR[1]], s[NEAR[0]], side)
 
 
 def follows(a, b, v, u, by):
@@ -132,7 +130,10 @@ def aside(a, b, s):
     """Two more pictures to choose from. Around a moving character, the background follows the motion a bit further out."""
     v = other(s["motion"], s["trust"])
     older, newer = moved(a, b, full(v, 4, a.shape[1:]))
-    return {"aside_older": older, "aside_newer": newer, "covers": covers(a, b, s["motion"], v, other(v, s["trust"], s["motion"])),
+    near, _ = nearest(s["motion"], s["trust"])
+    near_older, near_newer = moved(a, b, full(near, 4, a.shape[1:]))
+    return {"aside_older": older, "aside_newer": newer, "near_older": near_older, "near_newer": near_newer,
+            "near_differ": ((near - s["motion"]).norm(dim=0, keepdim=True) / 32).clamp(0, 2), "covers": covers(a, b, s["motion"], v, other(v, s["trust"], s["motion"])),
             "gap": torch.cat([opening(s["motion"], s["trust"], how) for how in ("near", "most")]).div(32).clamp(-2, 2),
             "differ": ((v - s["motion"]).norm(dim=0, keepdim=True) / 32).clamp(0, 2)}
 
@@ -193,12 +194,26 @@ def middle(blend, older, newer):
     return torch.maximum(torch.minimum(older, newer), torch.minimum(torch.maximum(older, newer), blend))
 
 
+def strips(s):
+    """Beside moving edges, the middle one of the soft blend and the two pictures of NEAR. No network."""
+    half = (s["older"] + s["newer"]) / 2
+    return finish(s, torch.lerp(middle(s["blend"], s[NEAR[0]], s[NEAR[1]]), half, (larger(s["trust"]) / 0.7).clamp(0, 1)))
+
+
+def strips_filled(s):
+    """The same with half the soft blend and half the picture of fill."""
+    half = (s["older"] + s["newer"]) / 2
+    return finish(s, torch.lerp((s["blend"] + fill(s)[0]) / 2, half, (larger(s["trust"]) / 0.7).clamp(0, 1)))
+
+
 RULES = {
     "moved everywhere": rule(lambda trust, blend, half, older, newer: half),
     "blend if no trust": rule(lambda trust, blend, half, older, newer: torch.lerp(blend, half, (trust * 4).clamp(0, 1))),
     "at least half moved": rule(lambda trust, blend, half, older, newer: torch.lerp(blend, half, (1 + trust) / 2)),
     "middle one": rule(lambda trust, blend, half, older, newer: middle(blend, older, newer)),
     "middle if no trust": rule(lambda trust, blend, half, older, newer: torch.lerp(middle(blend, older, newer), half, trust)),
+    "nearest motion": strips,
+    "nearest motion, filled": strips_filled,
 }
 
 
@@ -206,20 +221,29 @@ class Mix(nn.Module):
     """A few small layers at 1/4 size. They change how much each picture counts and,
     with moves, shift the older and newer one by up to 8 pixels. With aside, there are
     two more pictures to choose from. covers and gap add the clues of those names, and wide makes
-    every layer look further out. It can only show what the real pictures hold, and before training it does what the app does today."""
+    every layer look further out. near takes the pictures of NEAR instead: "pair" as they are, "fill" as fill makes them. start: before
+    training, the extra pictures already count as much as the blend where the motion can't be trusted. It can only show what the real pictures hold, and before training it does what the app does today, except with start."""
 
-    def __init__(self, channels=16, layers=2, moves=True, aside=False, covers=False, wide=False, gap=False):
+    def __init__(self, channels=16, layers=2, moves=True, aside=False, covers=False, wide=False, gap=False, near="", start=False):
         super().__init__()
         conv = lambda a, b, far=1: nn.Conv2d(a, b, 3, padding=far, dilation=far, padding_mode="replicate")
-        assert not (moves and aside) and (aside or not (covers or gap))
-        self.moves, self.aside, self.covers, self.gap = moves, aside, covers, gap
+        assert not (moves and aside) and (aside or not (covers or gap or near or start))
+        self.moves, self.aside, self.covers, self.gap, self.near, self.start = moves, aside, covers, gap, near, start
         self.first = conv(CLUES + 4 * aside + 3 * covers + 2 * gap, channels)
         self.mid = nn.ModuleList(conv(channels, channels, 2 ** (i + 1) if wide else 1) for i in range(layers))
         self.last = conv(channels, 8 if moves else 6 if aside else 4)
         nn.init.zeros_(self.last.weight)
         nn.init.zeros_(self.last.bias)
 
+    def extra(self, s):
+        """s with the two extra pictures this model uses."""
+        if not self.near:
+            return s
+        two = fill(s) if self.near == "fill" else [s[n] for n in NEAR]
+        return {**s, **dict(zip(ASIDE, two)), "differ": s["near_differ"]}
+
     def look(self, s):
+        """The clues this model uses, from the result of extra."""
         return clues(s, self.aside, self.covers, self.gap)
 
     def small(self, seen):
@@ -232,12 +256,18 @@ class Mix(nn.Module):
     def choice(self, s, out):
         """How much every picture counts at every pixel, from the network's changes at full size."""
         share = shares(s)
-        if self.aside:
+        if self.start:
+            sure = (larger(s["trust"]) / 0.7).clamp(0, 1)
+            half, rest = sure / 2, (1 - sure) / 2
+            two = (rest, 0 * rest) if self.near == "fill" else (rest / 2, rest / 2)
+            share = torch.cat([rest, half, half, 0 * rest, *two], 1)
+        elif self.aside:
             share = torch.cat([share, torch.zeros_like(share[:, :2])], 1)
         return torch.softmax(torch.log(share + 1e-3) + out[:, :share.shape[1]], 1)
 
     def forward(self, s, small=None):
         """small: changes worked out elsewhere, to compare the app's shaders with this."""
+        s = self.extra(s)
         out = larger(self.small(self.look(s)) if small is None else small)
         pictures = [s[n] for n in PICTURES]
         if self.moves:

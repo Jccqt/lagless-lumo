@@ -15,7 +15,7 @@ from model import RULES, false_edges, fluid, saved, steps, today
 from train import load, prepare
 
 
-DRAWN = ("moved everywhere", "middle one")
+DRAWN = ("nearest motion", "nearest motion, filled")
 
 
 def main():

@@ -85,7 +85,9 @@ def main():
                      "answer near white": mean((m.amin(0) > 0.94).float()[None, None], SQUARE) > 0.5,
                      "still pixels": mean(batch["still"].float(), SQUARE) > 0.5,
                      "aside is the closest": each[:, 4:].amin(1, keepdim=True) < 0.7 * each[:, :4].amin(1, keepdim=True)}
+            first = batch
             for name, net in nets.items():
+                batch = net.extra(first)
                 k = net.choice(batch, larger(net.small(net.look(batch))))
                 show = lambda k: finish(batch, sum(k[:, i: i + 1] * batch[n] for i, n in enumerate(ALL)))
                 shown = show(k)

@@ -13,7 +13,7 @@ import torch
 import torch.nn.functional as F
 
 import data
-from model import ASIDE, PICTURES, aside, filled, fluid, full, middle, moved, saved
+from model import ASIDE, NEAR, PICTURES, RULES, aside, fill, fluid, full, moved, saved
 from today import GATE, smooth
 
 SQUARE = 8
@@ -58,18 +58,11 @@ def main():
             shown = {"fluid look": fluid(batch)[0], **{n: net(batch)[0] for n, net in nets.items()}, "best of today's 4": pick(now, m)}
             for n, two in more.items():
                 shown["and " + n] = pick(now + list(two), m)
-            near_older, near_newer, fill, found = filled(a, b, s)
-            shown["and nearest side"] = pick(now + [near_older, near_newer], m)
-            shown["and nearest side, filled"] = pick(now + [fill], m)
-            shown["and other and nearest side"] = pick(now + [*more["other side"], near_older, near_newer], m)
-            # No network: today's pictures where the motion is trusted, the filled one or a soft mix of it where it is not.
-            trust, half = full(s["trust"], 4, size), (s["older"] + s["newer"]) / 2
-            sure = (trust / 0.7).clamp(0, 1)
-            shown["rule: moved, blend"] = torch.lerp(s["blend"], half, sure)
-            shown["rule: moved, filled"] = torch.lerp(torch.lerp(s["blend"], fill, found), half, sure)
-            shown["rule: moved, half filled"] = torch.lerp(torch.lerp(s["blend"], fill, found / 2), half, sure)
-            mid = middle(s["blend"], near_older, near_newer)
-            shown["rule: moved, middle of nearest"] = torch.lerp(torch.lerp(s["blend"], mid, found), half, sure)
+            near = [s[n] for n in NEAR]
+            shown["and nearest side"] = pick(now + near, m)
+            shown["and nearest side, filled"] = pick(now + [fill(batch)[0][0]], m)
+            shown["and other and nearest side"] = pick(now + [*more["other side"], *near], m)
+            shown.update({"rule: " + n: RULES[n](batch)[0] for n in ("blend if no trust", "nearest motion", "nearest motion, filled")})
             shown["and both"] = pick(now + [*more["block guess"], *more["other side"]], m)
             hard = (F.interpolate(s["trust"][None], scale_factor=4) < 0.5) | (F.interpolate(s["marks"][None], scale_factor=4) > 0.1)
             for n, p in shown.items():

@@ -18,7 +18,7 @@ from PIL import Image
 
 import data
 from astext import write
-from model import ASIDE, PICTURES, Mix, aside, false_edges, fluid, saved, today
+from model import ASIDE, NEAR, PICTURES, RULES, Mix, aside, false_edges, fluid, saved, today
 from today import GATE, smooth
 
 # How many channels, then: with the clue of covers, looking further out, three layers instead of two, and the same again
@@ -27,8 +27,8 @@ VERSIONS = ["c16-covers-wide", "c8-covers-wide", "c16-covers-wide-again", "c8-co
 EDGES = 2
 PIECE, PIECES = 384, 3  # to learn from: this many squares of this size from every triple, so many more triples fit
 BEFORE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models")
-WHOLE = PICTURES + ASIDE + ("answer",)
-SMALL = ("trust", "marks", "fit", "before", "differ", "covers", "gap")
+WHOLE = PICTURES + ASIDE + NEAR + ("answer",)
+SMALL = ("trust", "marks", "fit", "before", "differ", "covers", "gap", "near_differ")
 
 
 def place(item, size, r):
@@ -181,7 +181,7 @@ def main():
     line = lambda name, where, r: f"{name:22} {where:12} {r[0]:7.2f} {r[1]:8.4f} {r[2]:11.2f} {r[3]:11.0f}"
     table = [f"{'':22} {'tested on':12} {'dB':>7} {'SSIM':>8} {'hard places':>11} {'false edges':>11}"]
     before = saved([os.path.join(BEFORE, n + ".txt") for n in ("c16-l2-mix-2", "c16-l2-aside-edges")], o.device)
-    for name, show in (("newer real picture", lambda s: s["real"]), ("clean look today", today), ("fluid look today", fluid), ("best pick (limit)", best_pick), *before.items()):
+    for name, show in (("newer real picture", lambda s: s["real"]), ("clean look today", today), ("fluid look today", fluid), *((n, RULES[n]) for n in ("nearest motion", "nearest motion, filled")), ("best pick (limit)", best_pick), *before.items()):
         table += [line(name, n, score(show, t)) for n, t in tests.items()]
     print("\n".join(table), flush=True)
     small = {}
@@ -190,7 +190,8 @@ def main():
         seed = o.seed + ("again" in more)
         torch.manual_seed(seed)
         channels = int(channels[1:])
-        options = {"channels": channels, "layers": 3 if "deep" in more else 2, "moves": False, "aside": True, "covers": "covers" in more, "wide": "wide" in more, "gap": "gap" in more}
+        options = {"channels": channels, "layers": 3 if "deep" in more else 2, "moves": False, "aside": True, "covers": "covers" in more, "wide": "wide" in more, "gap": "gap" in more,
+                   "near": "pair" if "pair" in more else "fill" if "fill" in more else "", "start": "start" in more}
         net = Mix(**options).to(o.device)
         print(f"\n=== {name}, {sum(p.numel() for p in net.parameters())} numbers", flush=True)
         fit(net, items, o.steps, o.batch, 288, seed, EDGES)

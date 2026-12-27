@@ -16,8 +16,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test: [limit]
-        source: [fast, scenes, film, learned]
+        test: [judge]
+        source: [fast, scenes, film]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -45,4 +45,13 @@ jobs:
         run: python clue.py --needed --model models/c16-covers-wide-again.txt --pictures ../../training/screenshots ${{ matrix.source == 'fast' && '--fast' || matrix.source == 'film' && '--film /tmp/film.mp4' || '' }}
       - if: matrix.test == 'limit'
         working-directory: tools/smooth
-        run: python check.py ../../training/screenshots && python limit.py --model models/c16-l2-aside-edges.txt models/c8-covers-wide.txt --seed 2500 --pictures ../../training/screenshots ${{ matrix.source == 'fast' && '--fast' || matrix.source == 'film' && '--film /tmp/film.mp4' || matrix.source == 'learned' && '--fast --game digimon-story-time-stranger' || '' }}
+        run: python limit.py --model models/c16-l2-aside-edges.txt models/c8-covers-wide.txt --seed 2500 --pictures ../../training/screenshots ${{ matrix.source == 'fast' && '--fast' || matrix.source == 'film' && '--film /tmp/film.mp4' || matrix.source == 'learned' && '--fast --game digimon-story-time-stranger' || '' }}
+      - if: matrix.test == 'judge'
+        working-directory: tools/smooth
+        run: python judge.py --model models/c16-l2-aside-edges.txt --count 12 --seed 2500 --out /tmp/judged --pictures ../../training/screenshots ${{ matrix.source == 'fast' && '--fast' || matrix.source == 'film' && '--film /tmp/film.mp4' || '' }}
+      - if: matrix.test == 'judge'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.source }}
+          path: /tmp/judged
+          retention-days: 14

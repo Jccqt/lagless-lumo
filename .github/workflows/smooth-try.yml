@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: [c8-covers-wide, c8-gap-wide, c8-covers-gap-wide]
+        version: [c8-pair-gap-wide, c8-fill-gap-wide, c8-fill-gap-wide-start, c8-covers-wide-start]
         seed: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v4
