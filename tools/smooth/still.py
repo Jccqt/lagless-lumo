@@ -68,6 +68,7 @@ def main():
     a.add_argument("--film", default="")
     a.add_argument("--part", type=float, nargs=2, default=(420, 540))
     a.add_argument("--count", type=int, default=8)
+    a.add_argument("--seed", type=int, default=12)
     a.add_argument("--out", required=True)
     o = a.parse_args()
     os.makedirs(o.out, exist_ok=True)
@@ -75,8 +76,8 @@ def main():
     name = next(iter(nets))
     nets.update(RULES)
     look, place = label()
-    triples = data.film(o.film, *o.part, o.count, 11) if o.film else data.scenes(
-        os.path.join(o.pictures, "final-fantasy-resonance"), o.count, 12, "cpu")
+    triples = data.film(o.film, *o.part, o.count, o.seed) if o.film else data.scenes(
+        os.path.join(o.pictures, "final-fantasy-resonance"), o.count, o.seed, "cpu")
     rows, sheet, used = {}, [], 0
     with torch.no_grad():
         for triple in triples:
