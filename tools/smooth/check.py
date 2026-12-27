@@ -40,8 +40,11 @@ def main():
         # A strip in the middle can't be trusted: each half of it belongs to the side it is closer to.
         lost = torch.ones(1, 60, 80)
         lost[:, :, 32:48] = 0
-        near, found = nearest(v, lost)
+        near, found = nearest(v, lost, range(1, 25))
         assert found.all() and torch.equal(near[0, 30], v[0, 30])
+        # The lighter search skips distances, so it may take the wrong side within two places (8 pixels) of the middle.
+        near, found = nearest(v, lost)
+        assert found.all() and torch.equal(near[0, 30, :38], v[0, 30, :38]) and torch.equal(near[0, 30, 42:], v[0, 30, 42:])
         # A patch slides 24 pixels right over a still background. Just right of it only the older picture still shows the background.
         ground, patch = shots[1][:, :240, :320].float() / 255, shots[2][:, :240, :160].float() / 255
         a, b = ground.clone(), ground.clone()
