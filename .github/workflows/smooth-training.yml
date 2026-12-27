@@ -47,7 +47,7 @@ jobs:
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
           pip install -q numpy pillow
           if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress | Select-Object -Last 2 }
-          ffmpeg -version | Select-Object -First 1
+          (ffmpeg -version)[0]
       - name: Judge a made-up recording
         shell: powershell
         run: |
