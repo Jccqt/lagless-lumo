@@ -89,7 +89,8 @@ def eye(net, device):
     look = lpips.LPIPS(net=net, pretrained=False, verbose=False)  # without its own small weights, whose old file format PyTorch refuses by default
     path = os.path.join(os.path.dirname(lpips.__file__), "weights", "v0.1", net + ".pth")
     left = look.load_state_dict(torch.load(path, map_location="cpu", weights_only=False), strict=False)
-    assert not left.unexpected_keys and not any(k.startswith("lin") for k in left.missing_keys), "LPIPS did not load"
+    missing = [k for k in left.missing_keys if k.startswith("lin") and not k.startswith("lins.")]  # lins: a second name for the same numbers
+    assert not left.unexpected_keys and not missing, f"LPIPS did not load: {missing} {left.unexpected_keys}"
     look = look.to(device).eval().requires_grad_(False)
     return lambda p, answer: look(p * 2 - 1, answer * 2 - 1).mean()
 
