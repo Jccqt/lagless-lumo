@@ -4,8 +4,14 @@
 // Runs the app's own Smooth mode shaders on two pictures, on the processor (WARP), so that
 // today.py can be compared with them. The passes follow src/frame_gen.cpp.
 //     dotnet run tools/smooth/shaders.cs -- SRC_SHADERS older.rgba newer.rgba middle.rgba WIDTH HEIGHT
+//         [models/NAME.txt mix.rgba]     also runs the mixing model (mix.hlsl) and saves its picture and its numbers
+//         [models/A.txt models/B.txt ... --time] times ComposePS and every model on this PC's graphics card instead
+//         [--runs N]                     how many times each (300)
+using System.Globalization;
+using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
 
 unsafe class Shaders
 {
@@ -25,7 +31,7 @@ unsafe class Shaders
     const int One = 54, Four = 10, One32 = 41, Two32 = 16, Four32 = 2, Colour = 28;
     static nint dev, ctx, sampler, buffer;
     static readonly Dictionary<string, nint> made = [];
-    static byte[] frameGen = [], motion = [];
+    static byte[] frameGen = [], motion = [], mix = [];
     static void* F(nint o, int i) => (*(void***)o)[i];
     static void Check(int hr, string what) { if (hr < 0) throw new Exception($"{what}: 0x{hr:X8}"); }
     static int Up(int a, int b) => (a + b - 1) / b;
@@ -44,6 +50,104 @@ unsafe class Shaders
         Check(((delegate* unmanaged<nint, nint, void*, nint*, int>)F(dev, 7))(dev, t, null, &s), "srv");
         if ((bind & 0x80) != 0) Check(((delegate* unmanaged<nint, nint, void*, nint*, int>)F(dev, 8))(dev, t, null, &u), "uav");
         return new(t, s, u, w, h);
+    }
+
+    // Several slices of 4 channels.
+    static Image Stack(int w, int h, int slices)
+    {
+        var d = new Tex { W = (uint)w, H = (uint)h, Mips = 1, Slices = (uint)slices, Format = Four, Samples = 1, Bind = 0x88 };
+        nint t, s, u;
+        Check(((delegate* unmanaged<nint, Tex*, void*, nint*, int>)F(dev, 5))(dev, &d, null, &t), "stack");
+        Check(((delegate* unmanaged<nint, nint, void*, nint*, int>)F(dev, 7))(dev, t, null, &s), "srv");
+        Check(((delegate* unmanaged<nint, nint, void*, nint*, int>)F(dev, 8))(dev, t, null, &u), "uav");
+        return new(t, s, u, w, h);
+    }
+
+    static byte[] Read(Image i, int format, int slices, int size)
+    {
+        var d = new Tex { W = (uint)i.W, H = (uint)i.H, Mips = 1, Slices = (uint)slices, Format = format, Samples = 1, Usage = 3, Cpu = 0x20000 }; nint copy;
+        Check(((delegate* unmanaged<nint, Tex*, void*, nint*, int>)F(dev, 5))(dev, &d, null, &copy), "copy");
+        ((delegate* unmanaged<nint, nint, nint, void>)F(ctx, 47))(ctx, copy, i.T);
+        var bytes = new byte[slices * i.W * i.H * size];
+        for (int s = 0; s < slices; s++)
+        {
+            Data got;
+            Check(((delegate* unmanaged<nint, nint, uint, int, uint, Data*, int>)F(ctx, 14))(ctx, copy, (uint)s, 1, 0, &got), "read");
+            for (int y = 0; y < i.H; y++) Marshal.Copy((nint)((byte*)got.P + y * got.Row), bytes, (s * i.H + y) * i.W * size, i.W * size);
+            ((delegate* unmanaged<nint, nint, uint, void>)F(ctx, 15))(ctx, copy, (uint)s);
+        }
+        return bytes;
+    }
+
+    static nint Draws(Image i)
+    {
+        nint target; Check(((delegate* unmanaged<nint, nint, void*, nint*, int>)F(dev, 9))(dev, i.T, null, &target), "target"); return target;
+    }
+
+    // Draws the whole picture with a pixel shader that reads from t6 on.
+    static void Draw(byte[] source, string entry, nint target, int w, int h, Block constants, params Image[] reads)
+    {
+        Fill(constants);
+        nint* views = stackalloc nint[reads.Length], none = stackalloc nint[reads.Length];
+        for (int i = 0; i < reads.Length; i++) { views[i] = reads[i].Srv; none[i] = 0; }
+        nint cb = buffer, smp = sampler, off = 0; var port = new View { W = w, H = h, Far = 1 };
+        ((delegate* unmanaged<nint, uint, nint*, nint, void>)F(ctx, 33))(ctx, 1, &target, 0);
+        ((delegate* unmanaged<nint, uint, View*, void>)F(ctx, 44))(ctx, 1, &port);
+        ((delegate* unmanaged<nint, int, void>)F(ctx, 24))(ctx, 4);
+        ((delegate* unmanaged<nint, nint, nint*, uint, void>)F(ctx, 11))(ctx, Shader(frameGen, "FullscreenVS", "vs_5_0"), null, 0);
+        ((delegate* unmanaged<nint, nint, nint*, uint, void>)F(ctx, 9))(ctx, Shader(source, entry, "ps_5_0"), null, 0);
+        ((delegate* unmanaged<nint, uint, uint, nint*, void>)F(ctx, 16))(ctx, 0, 1, &cb);
+        ((delegate* unmanaged<nint, uint, uint, nint*, void>)F(ctx, 10))(ctx, 0, 1, &smp);
+        ((delegate* unmanaged<nint, uint, uint, nint*, void>)F(ctx, 8))(ctx, 6, (uint)reads.Length, views);
+        ((delegate* unmanaged<nint, uint, uint, void>)F(ctx, 13))(ctx, 3, 0);
+        ((delegate* unmanaged<nint, uint, uint, nint*, void>)F(ctx, 8))(ctx, 6, (uint)reads.Length, none);
+        ((delegate* unmanaged<nint, uint, nint*, nint, void>)F(ctx, 33))(ctx, 1, &off, 0);
+    }
+
+    // Reads a model written by astext.py and puts its numbers in the order mix.hlsl reads them.
+    static (float[] Numbers, int Channels, bool Aside) Weights(string path)
+    {
+        var lines = File.ReadAllText(path).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        using var z = new ZLibStream(new MemoryStream(Convert.FromBase64String(string.Concat(lines[4..^3]))), CompressionMode.Decompress);
+        var all = new MemoryStream(); z.CopyTo(all);
+        var raw = all.ToArray(); int cut = Array.IndexOf(raw, (byte)10), at = cut + 1;
+        var head = JsonDocument.Parse(raw.AsMemory(0, cut)).RootElement; var options = head.GetProperty("options");
+        int channels = options.GetProperty("channels").GetInt32(); bool aside = options.TryGetProperty("aside", out var more) && more.GetBoolean();
+        if (channels % 4 != 0 || options.GetProperty("layers").GetInt32() != 2 || options.GetProperty("moves").GetBoolean())
+            throw new Exception("mix.hlsl is written for two layers, without moves");
+        var parts = new Dictionary<string, float[]>();
+        foreach (var p in head.GetProperty("shapes").EnumerateObject())
+        {
+            var v = new float[p.Value.EnumerateArray().Aggregate(1, (n, e) => n * e.GetInt32())];
+            for (int i = 0; i < v.Length; i++, at += 2) v[i] = (float)BitConverter.ToHalf(raw, at);
+            parts[p.Name] = v;
+        }
+        var o = new List<float>();
+        foreach (var (name, ins, outs) in new[] { ("first", aside ? 13 : 9, channels), ("mid.0", channels, channels), ("mid.1", channels, channels), ("last", channels, aside ? 6 : 4) })
+        {
+            int room = Up(outs, 4) * 4;  // whole slices, with zeros where the model has no channel
+            for (int k = 0; k < room; k++) o.Add(k < outs ? parts[name + ".bias"][k] : 0);
+            for (int n = 0; n < 9; n++) for (int i = 0; i < Up(ins, 4) * 4; i++) for (int k = 0; k < room; k++)
+                o.Add(i < ins && k < outs ? parts[name + ".weight"][(k * ins + i) * 9 + n] : 0);
+        }
+        return ([.. o], channels, aside);
+    }
+
+    // The middle time of many runs, in milliseconds, from the graphics card's own clock.
+    static double Time(Action work, int runs)
+    {
+        nint Query(int kind) { long d = kind; nint q; Check(((delegate* unmanaged<nint, long*, nint*, int>)F(dev, 24))(dev, &d, &q), "query"); return q; }
+        nint clock = Query(3), q0 = Query(2), q1 = Query(2);
+        var end = (delegate* unmanaged<nint, nint, void>)F(ctx, 28);
+        void Get(nint q, void* data, uint size) { while (((delegate* unmanaged<nint, nint, void*, uint, uint, int>)F(ctx, 29))(ctx, q, data, size, 0) != 0) Thread.SpinWait(50); }
+        var ms = new List<double>(); long* rate = stackalloc long[2];
+        for (int i = 0; i < runs; i++)
+        {
+            ((delegate* unmanaged<nint, nint, void>)F(ctx, 27))(ctx, clock); end(ctx, q0); work(); end(ctx, q1); end(ctx, clock);
+            long a, b; Get(clock, rate, 16); Get(q0, &a, 8); Get(q1, &b, 8);
+            if ((int)rate[1] == 0 && i >= runs / 3) ms.Add((b - a) * 1000.0 / rate[0]);
+        }
+        ms.Sort(); return ms.Count == 0 ? double.NaN : ms[ms.Count / 2];
     }
 
     static nint Shader(byte[] source, string entry, string target)
@@ -80,8 +184,11 @@ unsafe class Shaders
     static void Main(string[] a)
     {
         frameGen = File.ReadAllBytes(Path.Combine(a[0], "frame_gen.hlsl")); motion = File.ReadAllBytes(Path.Combine(a[0], "motion.hlsl"));
+        bool time = a.Contains("--time"); a = [.. a.Where(v => v != "--time")];
+        int runs = 300, asked = Array.IndexOf(a, "--runs");
+        if (asked >= 0) { runs = int.Parse(a[asked + 1]); a = [.. a[..asked], .. a[(asked + 2)..]]; }
         int w = int.Parse(a[4]), h = int.Parse(a[5]);
-        Check(D3D11CreateDevice(0, 5, 0, 0, [0xb000], 1, 7, out dev, out _, out ctx), "device");
+        Check(D3D11CreateDevice(0, time ? 1 : 5, 0, 0, [0xb000], 1, 7, out dev, out _, out ctx), "device");
         var sd = new Samp { Filter = 0x15, U = 3, V = 3, W = 3, Aniso = 1, Cmp = 1, Max = float.MaxValue }; nint made1;
         Check(((delegate* unmanaged<nint, Samp*, nint*, int>)F(dev, 23))(dev, &sd, &made1), "sampler"); sampler = made1;
         var bd = new Buf { Size = 64, Bind = 4 }; nint made2;
@@ -157,28 +264,57 @@ unsafe class Shaders
         Run(motion, "TrustCS", older.W, older.H, f, [(7, check)], (4, trust));
         Run(motion, "MotionCS", older.W, older.H, f, [(7, check), (8, trust)], (5, known));
 
-        var still = Make(w, h, One32); var middle = Make(w, h, Colour, null, 0x28); nint target;
-        Check(((delegate* unmanaged<nint, nint, void*, nint*, int>)F(dev, 9))(dev, middle.T, null, &target), "target");
-        Fill(new Block { SrcW = w, SrcH = h, DstW = marks.W, DstH = marks.H, GridW = guess.W, GridH = guess.H, Tau = 32, Style = 0, Precise = 1 });
-        nint* views = stackalloc nint[10] { rgb[0].Srv, rgb[1].Srv, guess.Srv, marks.Srv, share.Srv, still.Srv, cost[0].Srv, cost[1].Srv, cost[2].Srv, known.Srv };
-        nint cb = buffer, smp = sampler; var port = new View { W = w, H = h, Far = 1 };
-        ((delegate* unmanaged<nint, uint, nint*, nint, void>)F(ctx, 33))(ctx, 1, &target, 0);
-        ((delegate* unmanaged<nint, uint, View*, void>)F(ctx, 44))(ctx, 1, &port);
-        ((delegate* unmanaged<nint, int, void>)F(ctx, 24))(ctx, 4);
-        ((delegate* unmanaged<nint, nint, nint*, uint, void>)F(ctx, 11))(ctx, Shader(frameGen, "FullscreenVS", "vs_5_0"), null, 0);
-        ((delegate* unmanaged<nint, nint, nint*, uint, void>)F(ctx, 9))(ctx, Shader(frameGen, "ComposePS", "ps_5_0"), null, 0);
-        ((delegate* unmanaged<nint, uint, uint, nint*, void>)F(ctx, 16))(ctx, 0, 1, &cb);
-        ((delegate* unmanaged<nint, uint, uint, nint*, void>)F(ctx, 10))(ctx, 0, 1, &smp);
-        ((delegate* unmanaged<nint, uint, uint, nint*, void>)F(ctx, 8))(ctx, 6, 10, views);
-        ((delegate* unmanaged<nint, uint, uint, void>)F(ctx, 13))(ctx, 3, 0);
-
-        var sd2 = new Tex { W = (uint)w, H = (uint)h, Mips = 1, Slices = 1, Format = Colour, Samples = 1, Usage = 3, Cpu = 0x20000 }; nint copy; Data got;
-        Check(((delegate* unmanaged<nint, Tex*, void*, nint*, int>)F(dev, 5))(dev, &sd2, null, &copy), "copy");
-        ((delegate* unmanaged<nint, nint, nint, void>)F(ctx, 47))(ctx, copy, middle.T);
-        Check(((delegate* unmanaged<nint, nint, uint, int, uint, Data*, int>)F(ctx, 14))(ctx, copy, 0, 1, 0, &got), "read");
-        var bytes = new byte[w * h * 4];
-        for (int y = 0; y < h; y++) Marshal.Copy((nint)((byte*)got.P + y * got.Row), bytes, y * w * 4, w * 4);
-        File.WriteAllBytes(a[3], bytes);
+        var still = Make(w, h, One32); var middle = Make(w, h, Colour, null, 0x28); nint target = Draws(middle);
+        var last = new Block { SrcW = w, SrcH = h, DstW = marks.W, DstH = marks.H, GridW = guess.W, GridH = guess.H, Tau = 32, Style = 0, Precise = 1 };
+        Image[] seen = [rgb[0], rgb[1], guess, marks, share, still, cost[0], cost[1], cost[2], known];
+        void Compose() => Draw(frameGen, "ComposePS", target, w, h, last, seen);
+        Compose();
+        if (!time) File.WriteAllBytes(a[3], Read(middle, Colour, 1, 4));
         Console.WriteLine("The app's shaders made the middle picture.");
+        if (a.Length < (time ? 7 : 8)) return;
+        void Say(string name, double ms) => Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{name,-34}{ms,7:F2} ms"));
+        double plain = 0;
+        if (time) { Time(Compose, runs); Say("ComposePS, as in the app", plain = Time(Compose, runs)); }
+        foreach (string model in time ? a[6..] : a[6..7])
+        {
+            var (numbers, channels, aside) = Weights(model); nint weights;
+            foreach (string old in made.Keys.Where(k => k.StartsWith("Mix")).ToArray()) made.Remove(old);
+            mix = [.. Encoding.ASCII.GetBytes($"#define MIX_S {channels / 4}\n#define MIX_ASIDE {(aside ? 1 : 0)}\n"), .. frameGen, .. File.ReadAllBytes(Path.Combine(AppContext.GetData("EntryPointFileDirectoryPath") as string ?? "tools/smooth", "mix.hlsl"))];
+            var wd = new Buf { Size = (uint)numbers.Length * 4, Bind = 4 };
+            fixed (float* p = numbers)
+            {
+                var from = new Data { P = p };
+                Check(((delegate* unmanaged<nint, Buf*, Data*, nint*, int>)F(dev, 3))(dev, &wd, &from, &weights), "weights");
+            }
+            ((delegate* unmanaged<nint, uint, uint, nint*, void>)F(ctx, 71))(ctx, 1, 1, &weights);
+            int sw = marks.W, sh = marks.H;
+            Image blend = Make(w, h, Colour), clues = Stack(sw, sh, aside ? 4 : 3), one = Stack(sw, sh, channels / 4), two = Stack(sw, sh, channels / 4);
+            Image shares = Make(sw, sh, Four), sharesMore = Make(sw, sh, Four), side = Make(sw, sh, Four32);
+            void Side() { if (aside) Run(mix, "MixSideCS", sw, sh, last, [(15, known)], (4, side)); }
+            void Clues() => Run(mix, "MixCluesCS", w, h, last, [(2, older), (6, rgb[0]), (7, rgb[1]), (8, guess), (9, marks), (12, cost[0]), (13, cost[1]), (14, cost[2]), (15, known), (19, side)], (0, blend), (1, clues));
+            void Network()
+            {
+                Run(mix, "MixFirstCS", sw, sh, last, [(18, clues)], (1, one));
+                Run(mix, "MixMid0CS", sw, sh, last, [(18, one)], (1, two));
+                Run(mix, "MixMid1CS", sw, sh, last, [(18, two)], (1, one));
+                Run(mix, "MixLastCS", sw, sh, last, [(18, one)], (2, shares), (3, sharesMore));
+            }
+            void Mixed() => Draw(mix, "MixPS", target, w, h, last, [.. seen, blend, shares, sharesMore, side]);
+            void All() { Side(); Clues(); Network(); Mixed(); }
+            All();
+            if (time)
+            {
+                Console.WriteLine($"\n{Path.GetFileNameWithoutExtension(model)}");
+                if (aside) Say("  the other side's motion", Time(Side, runs));
+                Say("  blend and clues", Time(Clues, runs)); Say("  network", Time(Network, runs)); Say("  mixing", Time(Mixed, runs));
+                double all = Time(All, runs); Say("  all of it", all); Say("  more than the app needs today", all - plain);
+                continue;
+            }
+            File.WriteAllBytes(a[7], Read(middle, Colour, 1, 4));
+            File.WriteAllBytes(Path.ChangeExtension(a[7], ".clues"), Read(clues, Four, aside ? 4 : 3, 8));
+            File.WriteAllBytes(Path.ChangeExtension(a[7], ".shares"), aside ? [.. Read(shares, Four, 1, 8), .. Read(sharesMore, Four, 1, 8)] : Read(shares, Four, 1, 8));
+            Console.WriteLine("The model's shaders made theirs.");
+        }
+        if (time) { Console.WriteLine(); Say("ComposePS again", Time(Compose, runs)); }
     }
 }
