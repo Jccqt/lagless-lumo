@@ -9,7 +9,7 @@ import torch
 
 import data
 import recording
-from model import Mix, covers, fluid, nearest, opening, other, strips, strips_filled, today
+from model import Mix, covers, fluid, moved, nearest, opening, other, strips, strips_filled, today
 from today import sample, smooth, spots
 from train import ROUNDS, eye, load, prepare, regret, winner
 
@@ -190,6 +190,14 @@ def main():
         assert near(strips(whole)) > near(fluid(whole)) + 1
         older, middle, newer = data.scene(shots[:3], random.Random(3), "cpu")
         assert older.shape == middle.shape == newer.shape == (3, data.H, data.W) and not torch.equal(older, newer)
+        # The true motion of a scene brings both real pictures onto the middle one, except where one of them has it covered.
+        for seed in (3, 4, 5):
+            *three, v = data.scene(shots[:3], random.Random(seed), "cpu", fast=seed == 5, motion=True)
+            assert seed != 3 or torch.equal(three[1], middle)
+            a, m, b = (p.float() / 255 for p in three)
+            right = lambda u: (torch.minimum(*((p - m).abs().amax(0) for p in moved(a, b, u))) < 12 / 255).float().mean().item()
+            print(f"scene {seed}: right with the true motion {right(v):.1%}, with none {right(0 * v):.1%}, the wrong way {right(-v):.1%}")
+            assert right(v) > 0.93 and right(v) > right(-v) + 0.03
     print("all right")
 
 

@@ -107,9 +107,26 @@ def blob(y, x, size, r_seed):
     return (edge - far + 0.5).clamp(0, 1)
 
 
-def scene(shots, r, device, times=(-0.5, 0.0, 0.5), camera=True, fast=False):
+def travel(x, y, pan, grow, movers, hud):
+    """The true motion of a scene at every pixel of its middle picture."""
+    v = torch.stack([pan[0] + (x - W / 2) * grow, pan[1] + (y - H / 2) * grow])
+    for m in movers:
+        dx, dy = x - m["at"][0], y - m["at"][1]
+        ends = []
+        for t in (-0.5, 0.5):
+            a, g = m["turn"] * t, 1 + m["grow"] * t
+            ends.append(torch.stack([m["by"][0] * t + g * (dx * math.cos(a) - dy * math.sin(a)), m["by"][1] * t + g * (dy * math.cos(a) + dx * math.sin(a))]))
+        v = torch.where(blob(dy, dx, m["size"], m["seed"]) > 0.5, ends[1] - ends[0], v)
+    if hud:
+        hx, hy, hw, hh, _ = hud
+        v[:, hy: hy + hh, hx: hx + hw] = 0
+    return v
+
+
+def scene(shots, r, device, times=(-0.5, 0.0, 0.5), camera=True, fast=False, motion=False):
     """One made-up scene. Returns its picture at every time: older, middle and newer unless told otherwise.
-    fast: with one to three large things that move fast, like a character close to the camera."""
+    fast: with one to three large things that move fast, like a character close to the camera.
+    motion: also how far everything the middle picture shows moves from the older to the newer one, [2,h,w] in pixels. Glows don't count."""
     pick = lambda: r.choice(shots).to(device).float() / 255
     y, x = (g + 0.5 for g in spots(H, W, torch.zeros(1, device=device)))
     back, zoom = pick(), r.uniform(1.1, 1.4)
@@ -152,7 +169,7 @@ def scene(shots, r, device, times=(-0.5, 0.0, 0.5), camera=True, fast=False):
         if t and noise:
             p = p + noise * torch.randn(p.shape, generator=grain, device=p.device)
         out.append((p.clamp(0, 1) * 255).round().to(torch.uint8))
-    return tuple(out)
+    return (*out, travel(x, y, pan, grow, movers, hud)) if motion else tuple(out)
 
 
 def scenes(folder, count, seed, device, fast=False):
