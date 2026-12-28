@@ -101,10 +101,11 @@ def steps_of(p):
 
 
 def picking():
-    """The winner has the highest dB, but only among those that look no worse than today."""
+    """The winner has the highest dB, but only among those that look no worse than today. In a tie, the best look wins."""
     scores = {"fluid look today": (30, 0.10), "round 4": (31, 0.09), "blurry": (33, 0.12), "good": (32, 0.08), "best looking": (31.5, 0.07)}
     assert winner(["blurry", "good", "best looking"], scores) == "good" and winner(["blurry"], scores) == "blurry"
-    assert len(ROUNDS[7]) == len(set(ROUNDS[7])) == 12
+    assert winner(["good", "tied"], {**scores, "tied": (31.97, 0.07)}) == "tied"
+    assert all(len(names) == len(set(names)) == 12 for names in ROUNDS.values())
     # Two pictures: showing only the right one costs nothing, half of each costs half of what the wrong one is off.
     answer = torch.rand(1, 3, 16, 16) / 2
     s, two = {"answer": answer, "still": torch.zeros(1, 1, 16, 16, dtype=torch.bool)}, [answer, answer + 0.2]

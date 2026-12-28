@@ -4,7 +4,8 @@
 
 Learns from scenes made of Digimon screenshots, the first part of the film, and recorded gameplay.
 Tested on scenes made of Final Fantasy screenshots, the last part of the film, and four games it never learns from.
-Round 7 asks whether real gameplay helps: every design learns from made-up scenes and film, from gameplay, and from half of each.
+Round 7 asked whether real gameplay helps: every design learned from made-up scenes and film, from gameplay, and from half of each.
+Round 8 asks whether another cost makes the model choose better. It learns from half of each, as the winners of round 7 did.
 """
 import argparse
 import os
@@ -23,13 +24,15 @@ from today import GATE, smooth
 # How many channels, then: the extra picture of fill in model.py, counting from the start. real: learns only from recorded gameplay.
 # mixed: half of every step is gameplay. again: another start, to see how much is luck. choose and lpips add a cost, see fit.
 # Other parts a name can have are in main. The most useful ones come first, in case a run stops early.
-ROUNDS = {7: [f"c{size}-fill-start{learn}{again}" for again in ("", "-again") for learn in ("-mixed", "-real", "") for size in (16, 8)]}
+ROUNDS = {7: [f"c{size}-fill-start{learn}{again}" for again in ("", "-again") for learn in ("-mixed", "-real", "") for size in (16, 8)],
+          8: [f"c{size}-fill-start-mixed{cost}{again}" for again in ("", "-again") for cost in ("-choose-lpips", "-choose", "-lpips") for size in (16, 8)]}
 VERSIONS = ROUNDS[max(ROUNDS)]
 EDGES, CHOOSE, LPIPS = 2, 1, 0.1
 PIECE, PIECES = 384, 3  # to learn from: this many squares of this size from every triple, so many more triples fit
 BEFORE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models")
 WHOLE = PICTURES + ASIDE + NEAR + ("answer",)
-EARLIER = {"round 4": "c16-l2-aside-edges", "round 6": "c16-fill-start"}  # name in the table -> file in models
+EARLIER = {"round 4": "c16-l2-aside-edges", "round 6": "c16-fill-start", "round 7": "c16-fill-start-mixed", "round 7, small": "c8-fill-start-mixed"}  # name in the table -> file in models
+TIE = 0.05  # dB: less than this is luck, so LPIPS decides
 SMALL = ("trust", "marks", "fit", "before", "differ", "covers", "gap", "near_differ")
 
 
@@ -159,7 +162,8 @@ def fit(net, sources, steps, batch, size, seed, edges, choose=0, look=None):
         plan.step()
         if step % max(1, steps // 10) == 0:
             print(f"step {step}: {loss.item():.5f}, {time.time() - start:.0f} s", flush=True)
-    print(f"done in {time.time() - start:.0f} s", flush=True)
+    memory = f", most memory used {torch.cuda.max_memory_allocated() / 1e9:.1f} GB" if torch.cuda.is_available() else ""
+    print(f"done in {time.time() - start:.0f} s{memory}", flush=True)
 
 
 @torch.no_grad()
@@ -177,10 +181,12 @@ def picture(shows, items, path, device=None):
 
 
 def winner(names, scores):
-    """The highest dB among those that look no worse than the fluid look and round 4 (LPIPS). If none does, the one that looks best."""
+    """The highest dB among those that look no worse than the fluid look and round 4 (LPIPS), and the best look among those that tie
+    with it. If none looks good enough, the one that looks best."""
     limit = min(scores[n][1] for n in ("fluid look today", "round 4"))
     good = [n for n in names if not scores[n][1] > limit]
-    return max(good, key=lambda n: scores[n][0]) if good else min(names, key=lambda n: scores[n][1])
+    top = max((scores[n][0] for n in good), default=0)
+    return min([n for n in good if scores[n][0] > top - TIE] or names, key=lambda n: scores[n][1])
 
 
 def average(scores):

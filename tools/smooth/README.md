@@ -438,7 +438,7 @@ So the models stay out of the app, and `mix.hlsl` does not get the new picture y
 matched with PyTorch, and timed on the GTX 1660 Ti. The target is still about 0.9 ms. The new search reads 72 places where `other()` reads 32, at 1/4
 size, and the clue about gaps 32 more. What that costs is not measured.
 
-**Seventh training run: does real gameplay help?** Not run yet. Six rounds on made-up scenes ended up gaining a few tenths of a dB each, so this one
+**Seventh training run: does real gameplay help?** Six rounds on made-up scenes ended up gaining a few tenths of a dB each, so this one
 changes only what the models learn from. Round 6's design in both sizes learns from made-up scenes and film, from recorded gameplay, and
 from half of each. Two starts each, 24,000 steps.
 
@@ -454,7 +454,58 @@ the winner its score. The bar, set before the run, against `c16-l2-aside-edges` 
 If real gameplay gains less than 0.1 dB over made-up scenes, or less than another start changes, then the pictures to learn from are not what holds the
 models back, and the motion search is the next suspect.
 
-Two costs are ready for round 8: `choose` makes a soft blend pay for the wrong picture in it, and `lpips` makes looking different cost something.
+**Result: real gameplay is not what was missing.** The models missed the bar. All numbers are measured on the PC clips with the
+training scripts, outside the app. First the part that picks winners, averaged over the four games and over two sizes with two starts each:
+
+| Learned from | Picture | LPIPS | False edges per million |
+| --- | ---: | ---: | ---: |
+| Fluid look, for comparison | 31.77 dB | 0.0510 | 1,706 |
+| Round 4, for comparison | 32.37 dB | 0.0474 | 1,972 |
+| Made-up scenes and film | 32.43 dB | 0.0461 | 1,936 |
+| **Half of each** | 32.45 dB | 0.0471 | 1,725 |
+| Real gameplay only | 32.24 dB | 0.0511 | 1,510 |
+
+- **Half real gameplay gained 0.02 dB,** where 0.1 dB was the least that counts. Real gameplay alone lost 0.19 dB, and more on made-up scenes.
+- **It does draw cleaner edges:** 11% fewer false edges with half real gameplay. LPIPS is slightly worse.
+- **The small model does as well as the large one** on these games, with a third of the numbers.
+
+Then the last part of the four games, which played no part in picking the winners:
+
+| | Average | Palworld | Stardew Valley | Hades | Overcooked! 2 | LPIPS | False edges per million |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Clean look | 28.19 dB | 25.19 | 29.67 | 24.35 | 33.55 | 0.0633 | 6,588 |
+| Fluid look | 31.79 dB | 28.65 | 34.55 | 28.10 | 35.85 | 0.0529 | 2,041 |
+| `c16-l2-aside-edges` (round 4) | 32.43 dB | 29.09 | 34.58 | 29.83 | 36.21 | 0.0492 | 2,160 |
+| `c16-fill-start` (round 6) | 32.44 dB | 29.08 | 34.57 | 29.91 | 36.20 | 0.0484 | 2,208 |
+| **`c16-fill-start-mixed`** | 32.42 dB | 29.09 | 34.64 | 29.80 | 36.17 | 0.0489 | 2,052 |
+| **`c8-fill-start-mixed`** | 32.44 dB | 29.09 | 34.61 | 29.86 | 36.18 | 0.0492 | 2,013 |
+| Closest picture for every pixel, not possible live | 36.46 dB | 33.30 | 37.51 | 33.30 | 41.72 | 0.0349 | 4,281 |
+
+| The bar | `c16-fill-start-mixed` | `c8-fill-start-mixed` |
+| --- | --- | --- |
+| 1. At least 0.3 dB more than round 4 | **Missed: 0.00 dB** | **Missed: 0.01 dB** |
+| 1. No game worse than the fluid look | Met | Met |
+| 2. LPIPS no worse than the fluid look or round 4 | Met | Met: the same as round 4 |
+| 2. No more false edges than the fluid look | **Missed: 0.6% more** | Met: 1% fewer |
+| 2. No blocky pieces to see | **Missed** | **Missed** |
+
+- **The models do beat the fluid look on real gameplay,** by about 0.6 dB on average: 1.7 dB in Hades, 0.4 dB in Palworld, 0.3 dB in Overcooked! 2 and
+  under 0.1 dB in Stardew Valley.
+- **In the hardest pieces,** they keep glowing rings in Hades and the cook's hat in Overcooked! 2 that the fluid look loses. A flowing tail and a
+  creature close to the camera in Palworld stay ragged, softer than in round 4. In one Stardew Valley piece they smear a railing that the fluid look keeps.
+- **Rounds 4, 6 and 7 all stop at the same 32.4 dB** on these games. More steps, bigger models, another picture and other pictures to learn from did not move it.
+
+**Eighth training run: does another cost make it choose better?** Not run yet. Every model learns from half made-up and half real pictures, because
+that draws the fewest false edges without losing dB. Three costs are added to today's, in both sizes with two starts each, 24,000 steps:
+
+- `choose`: a soft blend pays for the wrong picture in it.
+- `lpips`: looking different costs something.
+- Both together.
+
+The models of round 7 are the same without those costs, so they are compared in the same table. The bar stays as in round 7. When two models are less than
+0.05 dB apart, the one with the better LPIPS wins, because that little is luck. Decided before the run: a cost helps if, with both starts, it either gains
+0.1 dB, or lowers LPIPS by 0.0020 while losing at most 0.05 dB. If neither cost helps, training is not what holds the models back. There is no long ninth
+round, because its condition was that real gameplay gains at least 0.1 dB. **The motion search is next either way.**
 
 **A model that passes still has to prove itself on a Switch.** Whether the smearing matters at the speeds of a real Switch game is not known, and
 neither is the time on a graphics card. Round 4 already runs as shaders, so `time.ps1` can time that one first.
