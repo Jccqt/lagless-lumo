@@ -266,8 +266,8 @@ class Mix(nn.Module):
             share = torch.cat([share, torch.zeros_like(share[:, :2])], 1)
         return torch.softmax(torch.log(share + 1e-3) + out[:, :share.shape[1]], 1)
 
-    def forward(self, s, small=None):
-        """small: changes worked out elsewhere, to compare the app's shaders with this."""
+    def parts(self, s, small=None):
+        """How much every picture counts at every pixel, and those pictures."""
         s = self.extra(s)
         out = larger(self.small(self.look(s)) if small is None else small)
         pictures = [s[n] for n in PICTURES]
@@ -281,7 +281,11 @@ class Mix(nn.Module):
                 pictures[i] = F.grid_sample(pictures[i], grid, padding_mode="border", align_corners=False)
         if self.aside:
             pictures += [s[n] for n in ASIDE]
-        k = self.choice(s, out)
+        return self.choice(s, out), pictures
+
+    def forward(self, s, small=None):
+        """small: changes worked out elsewhere, to compare the app's shaders with this."""
+        k, pictures = self.parts(s, small)
         return finish(s, sum(k[:, i: i + 1] * p for i, p in enumerate(pictures)))
 
 

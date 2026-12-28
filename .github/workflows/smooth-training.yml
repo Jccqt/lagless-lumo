@@ -9,9 +9,13 @@ permissions:
 
 jobs:
   check:
-    name: Training scripts (no graphics card)
+    name: Training scripts (no graphics card, ${{ matrix.test }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [known answers, tiny run]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -19,19 +23,29 @@ jobs:
           python-version: "3.12"
       - name: Tools
         run: |
-          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
-          pip install -q numpy pillow
+          pip install -q torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          pip install -q numpy pillow lpips
           which ffmpeg || (sudo apt-get update -q && sudo apt-get install -q -y ffmpeg)
       - name: Known answers
+        if: matrix.test == 'known answers'
         working-directory: tools/smooth
         run: python check.py ../../training/screenshots
       - name: A tiny run from start to finish
+        if: matrix.test == 'tiny run'
         working-directory: tools/smooth
         run: |
+          # Made-up clips in the place of recorded gameplay. None of the real clips is used on GitHub.
+          shot=$(ls ../../training/screenshots/final-fantasy-resonance/*.png | head -1)
+          for game in palworld stardew-valley hades overcooked-2 core-keeper; do
+            mkdir -p /tmp/games/day/$game/0a1b
+            ffmpeg -v error -loop 1 -framerate 100 -i $shot -vf "scale=3840:-1,crop=1920:1080:n*4:200" -t 3 -c:v libx264 -preset veryfast -pix_fmt yuv420p /tmp/games/day/$game/0a1b/video.mkv
+          done
           ffmpeg -v error -f lavfi -i testsrc2=size=1920x1080:rate=60 -t 12 -pix_fmt yuv420p /tmp/film.mp4
-          python train.py --pictures ../../training/screenshots --film /tmp/film.mp4 --film-parts 1 5 6 10 --out /tmp/runs --count 2 --fast 1 --film-count 2 --tests 1 --steps 12 --batch 2 --versions c16-fill-start c8-fill-start-again --device cpu | tee /tmp/log.txt
+          python train.py --pictures ../../training/screenshots --film /tmp/film.mp4 --film-parts 1 5 6 10 --out /tmp/runs --count 2 --fast 1 --film-count 2 --tests 1 --steps 12 --batch 2 --games /tmp/games --game-count 2 --game-tests 1 --versions c16-fill-start-mixed c8-fill-start-real-again c8-fill-start-mixed-choose-lpips c8-fill-start --device cpu | tee /tmp/log.txt
           python astext.py /tmp/log.txt /tmp/models
           ls -la /tmp/runs
+          test $(ls /tmp/runs/look-*.png | wc -l) = 4
+          grep -q "The last part of the unseen games" /tmp/log.txt
   recording:
     name: Judging a recording in one command
     runs-on: windows-latest

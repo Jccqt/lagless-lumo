@@ -3,6 +3,7 @@
 - film: a 60 fps film. Every second picture is hidden.
 - scenes: a game screenshot slides past while pieces of other screenshots, glows and a
   HUD move over it. Every position is known, so the middle picture is exact.
+- games: recorded gameplay at 60 fps or more. The middle picture is hidden.
 """
 import glob
 import math
@@ -14,11 +15,16 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 from PIL import Image
 
+import recording
 from today import sample, spots
 
 H, W = 1080, 1920
+# Never learned from. Written down before round 7: 3D creatures, pixel art, effects, and many small movers with a still camera.
+UNSEEN = ("palworld", "stardew-valley", "hades", "overcooked-2")
+PICK, FINAL = (0, 0.4), (0.6, 1)  # the part of an unseen game that picks a winner, and the part that gives its score
 
 
 def screenshots(folder):
@@ -54,6 +60,45 @@ def film(path, start, end, count, seed):
             yield (p[1], p[2], p[3])
 
 
+def clips(folder):
+    """game -> its clip, from a folder like .../palworld/10b9a9803ac0/video.mkv"""
+    found = sorted(glob.glob(os.path.join(folder, "**", "video.mkv"), recursive=True))
+    return {os.path.basename(os.path.dirname(os.path.dirname(f))): f for f in found}
+
+
+def split(folder):
+    """The clips to learn from and the unseen ones."""
+    found = clips(folder)
+    missing = [n for n in UNSEEN if n not in found]
+    if missing or len(found) <= len(UNSEEN):
+        raise SystemExit(f"Missing clips in {folder}: {', '.join(missing) or 'the games to learn from'}")
+    return {n: f for n, f in found.items() if n not in UNSEEN}, {n: found[n] for n in UNSEEN}
+
+
+def soften(three, lines):
+    """As if the game drew fewer lines and the console stretched them, which is how most Switch games look."""
+    p = torch.stack(three).float()
+    p = F.interpolate(p, (lines, lines * 16 // 9), mode="bilinear", antialias=True, align_corners=False)
+    p = F.interpolate(p, (H, W), mode="bilinear", align_corners=False)
+    return tuple(p.round().clamp(0, 255).to(torch.uint8))
+
+
+def game(path, count, seed, part=(0, 1)):
+    """Yields (older, middle, newer) from places spread over a part of one clip. Every second one is softened like a Switch game."""
+    long = recording.length(path)
+    start, step = part[0] * long, (part[1] - part[0]) * long / count
+    read = lambda i: recording.moment(path, start + i * step, start + (i + 1) * step, random.Random(f"{seed} {i}"))
+    with ThreadPoolExecutor(4) as pool:
+        waiting, places = deque(), iter(range(count))
+        waiting.extend(pool.submit(read, i) for _, i in zip(range(4), places))
+        for i in range(count):
+            three = waiting.popleft().result()
+            waiting.extend(pool.submit(read, j) for _, j in zip(range(1), places))
+            if three is not None:
+                three = tuple(torch.from_numpy(p.copy()).permute(2, 0, 1) for p in three)
+                yield soften(three, (720, 684)[i // 2 % 2]) if i % 2 else three
+
+
 def blob(y, x, size, r_seed):
     """A lumpy shape with a soft edge, about size pixels across, centred on 0."""
     r = random.Random(r_seed)
@@ -62,9 +107,26 @@ def blob(y, x, size, r_seed):
     return (edge - far + 0.5).clamp(0, 1)
 
 
-def scene(shots, r, device, times=(-0.5, 0.0, 0.5), camera=True, fast=False):
+def travel(x, y, pan, grow, movers, hud):
+    """The true motion of a scene at every pixel of its middle picture."""
+    v = torch.stack([pan[0] + (x - W / 2) * grow, pan[1] + (y - H / 2) * grow])
+    for m in movers:
+        dx, dy = x - m["at"][0], y - m["at"][1]
+        ends = []
+        for t in (-0.5, 0.5):
+            a, g = m["turn"] * t, 1 + m["grow"] * t
+            ends.append(torch.stack([m["by"][0] * t + g * (dx * math.cos(a) - dy * math.sin(a)), m["by"][1] * t + g * (dy * math.cos(a) + dx * math.sin(a))]))
+        v = torch.where(blob(dy, dx, m["size"], m["seed"]) > 0.5, ends[1] - ends[0], v)
+    if hud:
+        hx, hy, hw, hh, _ = hud
+        v[:, hy: hy + hh, hx: hx + hw] = 0
+    return v
+
+
+def scene(shots, r, device, times=(-0.5, 0.0, 0.5), camera=True, fast=False, motion=False):
     """One made-up scene. Returns its picture at every time: older, middle and newer unless told otherwise.
-    fast: with one to three large things that move fast, like a character close to the camera."""
+    fast: with one to three large things that move fast, like a character close to the camera.
+    motion: also how far everything the middle picture shows moves from the older to the newer one, [2,h,w] in pixels. Glows don't count."""
     pick = lambda: r.choice(shots).to(device).float() / 255
     y, x = (g + 0.5 for g in spots(H, W, torch.zeros(1, device=device)))
     back, zoom = pick(), r.uniform(1.1, 1.4)
@@ -107,7 +169,7 @@ def scene(shots, r, device, times=(-0.5, 0.0, 0.5), camera=True, fast=False):
         if t and noise:
             p = p + noise * torch.randn(p.shape, generator=grain, device=p.device)
         out.append((p.clamp(0, 1) * 255).round().to(torch.uint8))
-    return tuple(out)
+    return (*out, travel(x, y, pan, grow, movers, hud)) if motion else tuple(out)
 
 
 def scenes(folder, count, seed, device, fast=False):

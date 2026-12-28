@@ -63,6 +63,10 @@ jobs:
             source: scenes
           - test: fast
             source: scenes
+          - test: truth
+            source: scenes
+          - test: truth
+            source: fast
           - test: limit
             source: scenes
           - test: limit
@@ -101,11 +105,11 @@ jobs:
       - if: matrix.test == 'judge' || matrix.test == 'backwards' || matrix.test == 'fast'
         name: The trained models against both looks
         working-directory: tools/smooth
-        run: python judge.py --model models/c16-fill-start.txt models/c8-fill-start.txt models/c16-l2-aside-edges.txt ${{ matrix.test == 'judge' && '--count 12 --seed 3012' || '' }} ${{ matrix.test == 'backwards' && '--count 12 --backwards --seed 3300' || '' }} ${{ matrix.test == 'fast' && '--count 24 --fast --seed 3500' || '' }} --pictures ../../training/screenshots ${{ matrix.source == 'film' && '--film /tmp/film.mp4' || '' }} --out /tmp/judged
+        run: python judge.py --model models/c16-fill-start-mixed-lpips.txt models/c8-fill-start-mixed-lpips.txt models/c16-fill-start-mixed.txt models/c16-l2-aside-edges.txt ${{ matrix.test == 'judge' && '--count 12 --seed 4012' || '' }} ${{ matrix.test == 'backwards' && '--count 12 --backwards --seed 4300' || '' }} ${{ matrix.test == 'fast' && '--count 24 --fast --seed 4500' || '' }} --pictures ../../training/screenshots ${{ matrix.source == 'film' && '--film /tmp/film.mp4' || '' }} --out /tmp/judged
       - if: matrix.test == 'still'
         name: Which pixels are still
         working-directory: tools/smooth
-        run: python still.py --seed 3012 --model models/c16-fill-start.txt models/c8-fill-start.txt models/c16-l2-aside-edges.txt --pictures ../../training/screenshots ${{ matrix.source == 'film' && '--film /tmp/film.mp4' || '' }} --out /tmp/judged
+        run: python still.py --seed 4012 --model models/c16-fill-start-mixed-lpips.txt models/c8-fill-start-mixed-lpips.txt models/c16-fill-start-mixed.txt models/c16-l2-aside-edges.txt --pictures ../../training/screenshots ${{ matrix.source == 'film' && '--film /tmp/film.mp4' || '' }} --out /tmp/judged
       - if: matrix.test == 'front'
         name: The front edge of a moving character
         working-directory: tools/smooth
@@ -113,7 +117,11 @@ jobs:
       - if: matrix.test == 'limit'
         name: What more pictures to choose from could give
         working-directory: tools/smooth
-        run: python limit.py --model models/c16-fill-start.txt models/c8-fill-start.txt models/c16-l2-aside-edges.txt --pictures ../../training/screenshots ${{ matrix.source == 'film' && '--film /tmp/film.mp4' || '' }} ${{ matrix.source == 'fast' && '--fast' || '' }}
+        run: python limit.py --model models/c16-fill-start-mixed.txt models/c8-fill-start-mixed.txt models/c16-l2-aside-edges.txt --pictures ../../training/screenshots ${{ matrix.source == 'film' && '--film /tmp/film.mp4' || '' }} ${{ matrix.source == 'fast' && '--fast' || '' }}
+      - if: matrix.test == 'truth'
+        name: What a perfect motion search could give
+        working-directory: tools/smooth
+        run: python truth.py --model models/c16-fill-start-mixed-lpips.txt models/c16-fill-start-mixed.txt models/c16-l2-aside-edges.txt --pictures ../../training/screenshots ${{ matrix.source == 'fast' && '--fast --seed 5500' || '' }}
       - if: matrix.test == 'clue'
         name: Which clue knows the right picture
         working-directory: tools/smooth
