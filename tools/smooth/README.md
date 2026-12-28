@@ -508,6 +508,9 @@ Made-up scenes and film are simulated, on new pictures and all in the same
   creature close to the camera in Palworld stay ragged, softer than in round 4. In one Stardew Valley piece they smear a railing that the fluid look keeps.
 - **Real gameplay costs a little elsewhere.** There are 6% to 7% more specks than in the fluid look, and a little more wrong still text. The loss on film
   comes mostly from a few of the twelve pictures: the average gain over the fluid look, picture by picture, is the same as round 4's.
+- **The hardest made-up pieces fail in the same way for everyone** (looked at three of the eight parts of the fast-scene picture). Where a large shape passes over
+  text, the letters break up in the fluid look and in every model, and the shape's edge lands in the wrong place. On one soft background the models also
+  draw blocky patches that the fluid look keeps smooth.
 - **Rounds 4, 6 and 7 all stop at the same 32.4 dB** on these games. More steps, bigger models, another picture and other pictures to learn from did not move it.
 
 **Eighth training run: does another cost make it choose better?** Not run yet. Every model learns from half made-up and half real pictures, because
