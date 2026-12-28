@@ -22,11 +22,13 @@ what the real pictures hold, and before training it does exactly what the rules 
 - `clue.py` tests which clue knows the right one of two pictures, without training.
 - `limit.py` asks how much better any model could get with more pictures to choose from, without training.
 - `why.py` splits a trained model's error by cause, without training.
+- `truth.py` asks how much a perfect motion search would gain, on scenes whose true motion is known, without training.
 - `front.py` tests what happens just ahead of a moving character when the camera stands still.
 - `check.py` tests all of it on pictures with known answers. GitHub runs it on every push that changes this folder.
 
 **To train:** open the [notebook on Google Colab](https://colab.research.google.com/github/Jccqt/lagless-lumo/blob/main/tools/smooth/colab.ipynb)
-and follow the steps at its top. Round 7 needs the L4 GPU and a free Hugging Face account.
+and follow the steps at its top. It needs the L4 GPU and a free Hugging Face account. Trainings with the `lpips` cost take about 40 minutes each there,
+the others about 5.
 
 ## Where the pictures come from
 
@@ -513,7 +515,7 @@ Made-up scenes and film are simulated, on new pictures and all in the same
   draw blocky patches that the fluid look keeps smooth.
 - **Rounds 4, 6 and 7 all stop at the same 32.4 dB** on these games. More steps, bigger models, another picture and other pictures to learn from did not move it.
 
-**Eighth training run: does another cost make it choose better?** Not run yet. Every model learns from half made-up and half real pictures, because
+**Eighth training run: does another cost make it choose better?** Every model learns from half made-up and half real pictures, because
 that draws the fewest false edges without losing dB. Three costs are added to today's, in both sizes with two starts each, 24,000 steps:
 
 - `choose`: a soft blend pays for the wrong picture in it.
@@ -524,6 +526,80 @@ The models of round 7 are the same without those costs, so they are compared in 
 0.05 dB apart, the one with the better LPIPS wins, because that little is luck. Decided before the run: a cost helps if, with both starts, it either gains
 0.1 dB, or lowers LPIPS by 0.0020 while losing at most 0.05 dB. If neither cost helps, training is not what holds the models back. There is no long ninth
 round, because its condition was that real gameplay gains at least 0.1 dB. **The motion search is next either way.**
+
+**Result: neither cost helps.** Measured on the PC clips with the training scripts, outside the app. First the part that picks winners, averaged over
+the four games. Each cell has both starts:
+
+| Cost added to today's | Size | Picture | LPIPS | False edges per million |
+| --- | --- | ---: | ---: | ---: |
+| None (round 7's winner) | c16 | 32.46 dB | 0.0469 | 1,748 |
+| None (round 7's winner) | c8 | 32.47 dB | 0.0473 | 1,711 |
+| `choose` | c16 | 32.30 / 32.34 dB | 0.0468 / 0.0469 | 2,006 / 1,982 |
+| `choose` | c8 | 32.34 / 32.24 dB | 0.0466 / 0.0472 | 2,016 / 2,018 |
+| **`lpips`** | c16 | 32.46 / 32.44 dB | 0.0461 / 0.0461 | 1,822 / 1,813 |
+| **`lpips`** | c8 | 32.42 / 32.40 dB | 0.0463 / 0.0466 | 1,852 / 1,795 |
+| Both | c16 | 32.33 / 32.32 dB | 0.0466 / 0.0466 | 1,997 / 2,017 |
+| Both | c8 | 32.34 / 32.29 dB | 0.0462 / 0.0468 | 2,058 / 2,026 |
+
+- **`lpips` lowers LPIPS by 0.0006 to 0.0009,** where 0.0020 was the least that counts. It draws 4% to 8% more false edges.
+- **`choose` loses 0.12 to 0.23 dB** and draws 13% to 18% more false edges. Making the model commit to one picture makes its mistakes harder.
+
+Then the last part of the four games, which played no part in picking the winners:
+
+| | Average | Palworld | Stardew Valley | Hades | Overcooked! 2 | LPIPS | False edges per million |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fluid look | 31.79 dB | 28.65 | 34.55 | 28.10 | 35.85 | 0.0529 | 2,041 |
+| `c16-l2-aside-edges` (round 4) | 32.43 dB | 29.09 | 34.58 | 29.83 | 36.21 | 0.0492 | 2,160 |
+| `c16-fill-start-mixed` (round 7) | 32.42 dB | 29.09 | 34.64 | 29.80 | 36.17 | 0.0489 | 2,052 |
+| **`c16-fill-start-mixed-lpips`** | 32.44 dB | 29.08 | 34.59 | 29.84 | 36.25 | 0.0482 | 2,118 |
+| **`c8-fill-start-mixed-lpips`** | 32.38 dB | 29.04 | 34.54 | 29.78 | 36.17 | 0.0485 | 2,176 |
+
+Made-up scenes and film are simulated, with the same pictures as in round 7's table, all in the same
+[GitHub run](https://github.com/Jccqt/lagless-lumo/actions/runs/52287679429):
+
+| | Game scenes | New scenes backwards | Film | Film backwards | Large, fast things | False edges per million (fast) | Specks per million (scenes) | Wrong still text (scenes) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fluid look | 29.75 dB | 28.23 dB | 29.68 dB | 30.93 dB | 28.19 dB | 2,188 | 1,467 | 6.27% |
+| `c16-l2-aside-edges` (round 4) | 30.90 dB | 30.17 dB | 31.23 dB | 32.30 dB | 28.92 dB | 2,394 | 1,483 | 6.37% |
+| `c16-fill-start-mixed` (round 7) | 31.19 dB | 30.36 dB | 30.81 dB | 32.37 dB | 29.23 dB | 2,270 | 1,555 | 6.97% |
+| **`c16-fill-start-mixed-lpips`** | 31.27 dB | 30.34 dB | 30.91 dB | 32.35 dB | 29.33 dB | 2,278 | 1,517 | 6.63% |
+| **`c8-fill-start-mixed-lpips`** | 31.16 dB | 30.27 dB | 31.04 dB | 32.38 dB | 29.27 dB | 2,324 | 1,506 | 6.67% |
+
+| The bar | `c16-fill-start-mixed-lpips` | `c8-fill-start-mixed-lpips` |
+| --- | --- | --- |
+| 1. At least 0.3 dB more than round 4 | **Missed: 0.01 dB** | **Missed: 0.05 dB less** |
+| 1. No game worse than the fluid look | Met | **Missed by 0.01 dB** in Stardew Valley |
+| 2. LPIPS no worse than the fluid look or round 4 | Met | Met |
+| 2. No more false edges than the fluid look | **Missed: 4% more** | **Missed: 7% more** |
+| 2. No blocky pieces to see | Not looked at | Not looked at |
+| 3. Made-up scenes and film: at most 0.2 dB lower than round 4 | **Missed on film: 0.32 dB lower** | Met: 0.19 dB lower on film |
+| 4. Specks and wrong still text: no more than the fluid look | **Missed in scenes**, met on film | **Missed in scenes**, met on film |
+
+Longer runs, bigger models, another picture, other pictures to learn from and other costs have now all been tried. **Rounds 4, 6, 7 and 8 all stop at 32.4 dB on real games.**
+
+**Would a better motion search help?** `truth.py` answers that without training. In a made-up scene the true motion is known, so every look and model can
+work with it instead of the motion found today. Simulated, 12 new pictures of each kind, in the same GitHub run:
+
+| | Game scenes: found today | True motion | Gain | Large, fast things: found today | True motion | Gain |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fluid look | 28.17 dB | 29.29 dB | 1.12 | 29.23 dB | 29.92 dB | 0.69 |
+| Nearest motion, a rule without a network | 30.09 dB | 31.00 dB | 0.91 | 30.05 dB | 30.88 dB | 0.83 |
+| `c16-l2-aside-edges` (round 4) | 30.53 dB | 31.45 dB | 0.92 | 30.32 dB | 30.74 dB | 0.42 |
+| `c16-fill-start-mixed` (round 7) | 30.70 dB | 31.47 dB | 0.77 | 30.63 dB | 31.35 dB | 0.72 |
+| `c16-fill-start-mixed-lpips` | 30.66 dB | 31.56 dB | 0.90 | 30.68 dB | 31.27 dB | 0.59 |
+| Closest picture in every square, not possible live | 32.46 dB | 33.14 dB | 0.68 | 33.59 dB | 34.11 dB | 0.52 |
+
+- **Yes, by at most 0.4 to 0.9 dB for these models as they are.** A real search will get only part of that. Training again on better motion could add some,
+  because these models learned from today's faulty motion.
+- **Where today's motion is trusted, it is right:** only about 1% of it puts things more than one pixel off. The faults are in the 21% to 23% of the picture that
+  is not trusted. There, more than 60% is over one pixel off and almost 40% over four pixels. Part of that is glows and places that only one of the two real
+  pictures shows, where no search can find a match.
+- **A finer motion field is not needed.** True motion for every pixel gains only about 0.1 dB over true motion at today's 1/4 size.
+- **It does not clean up false edges.** With true motion the models draw up to 12% more of them, and never clearly fewer.
+- **Choosing keeps its own room.** Even with true motion the models stay 1.6 to 3.4 dB behind the closest picture. Rounds 6 to 8 could not close that gap.
+
+So the next work is better motion in the places that are not trusted, tried without training first. Another training is worth running only when a new
+search gains there.
 
 **A model that passes still has to prove itself on a Switch.** Whether the smearing matters at the speeds of a real Switch game is not known, and
 neither is the time on a graphics card. Round 4 already runs as shaders, so `time.ps1` can time that one first.
@@ -560,5 +636,6 @@ spread over the recording, once at the 24 that change most. The numbers and the 
 
 ## Still open
 
+- A better motion search where today's motion is not trusted. `truth.py` says how much there is to gain.
 - No recording from a Switch has been judged yet. The [tool for it](#judge-a-real-game) is ready.
 - The time on a graphics card, for the model and for the two fixes.
