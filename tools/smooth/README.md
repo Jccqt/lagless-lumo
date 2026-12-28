@@ -481,6 +481,17 @@ Then the last part of the four games, which played no part in picking the winner
 | **`c8-fill-start-mixed`** | 32.44 dB | 29.09 | 34.61 | 29.86 | 36.18 | 0.0492 | 2,013 |
 | Closest picture for every pixel, not possible live | 36.46 dB | 33.30 | 37.51 | 33.30 | 41.72 | 0.0349 | 4,281 |
 
+Made-up scenes and film are simulated, on new pictures and all in the same
+[GitHub run](https://github.com/Jccqt/lagless-lumo/actions/runs/52204065872):
+
+| | Game scenes | New scenes backwards | Film | Film backwards | Large, fast things | False edges per million (fast) | Specks per million (scenes) | Wrong still text (scenes) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fluid look | 29.75 dB | 28.23 dB | 29.68 dB | 30.93 dB | 28.19 dB | 2,188 | 1,467 | 6.27% |
+| `c16-l2-aside-edges` (round 4) | 30.90 dB | 30.16 dB | 31.23 dB | 32.30 dB | 28.92 dB | 2,394 | 1,483 | 6.37% |
+| `c16-fill-start` (round 6) | 31.24 dB | 30.37 dB | 31.44 dB | 32.34 dB | 29.32 dB | 2,316 | 1,497 | 6.35% |
+| **`c16-fill-start-mixed`** | 31.19 dB | 30.36 dB | 30.81 dB | 32.37 dB | 29.23 dB | 2,270 | 1,555 | 6.97% |
+| **`c8-fill-start-mixed`** | 31.14 dB | 30.34 dB | 30.80 dB | 32.39 dB | 29.29 dB | 2,285 | 1,564 | 6.67% |
+
 | The bar | `c16-fill-start-mixed` | `c8-fill-start-mixed` |
 | --- | --- | --- |
 | 1. At least 0.3 dB more than round 4 | **Missed: 0.00 dB** | **Missed: 0.01 dB** |
@@ -488,11 +499,15 @@ Then the last part of the four games, which played no part in picking the winner
 | 2. LPIPS no worse than the fluid look or round 4 | Met | Met: the same as round 4 |
 | 2. No more false edges than the fluid look | **Missed: 0.6% more** | Met: 1% fewer |
 | 2. No blocky pieces to see | **Missed** | **Missed** |
+| 3. Made-up scenes and film: at most 0.2 dB lower than round 4 | **Missed on film: 0.42 dB lower** | **Missed on film: 0.43 dB lower** |
+| 4. Specks and wrong still text: no more than the fluid look | **Missed in scenes**, met on film | **Missed in scenes**, met on film |
 
 - **The models do beat the fluid look on real gameplay,** by about 0.6 dB on average: 1.7 dB in Hades, 0.4 dB in Palworld, 0.3 dB in Overcooked! 2 and
   under 0.1 dB in Stardew Valley.
 - **In the hardest pieces,** they keep glowing rings in Hades and the cook's hat in Overcooked! 2 that the fluid look loses. A flowing tail and a
   creature close to the camera in Palworld stay ragged, softer than in round 4. In one Stardew Valley piece they smear a railing that the fluid look keeps.
+- **Real gameplay costs a little elsewhere.** There are 6% to 7% more specks than in the fluid look, and a little more wrong still text. The loss on film
+  comes mostly from a few of the twelve pictures: the average gain over the fluid look, picture by picture, is the same as round 4's.
 - **Rounds 4, 6 and 7 all stop at the same 32.4 dB** on these games. More steps, bigger models, another picture and other pictures to learn from did not move it.
 
 **Eighth training run: does another cost make it choose better?** Not run yet. Every model learns from half made-up and half real pictures, because
